@@ -1,0 +1,8 @@
+# Geheimnisse
+.env
+# wird bei jedem Lauf neu erzeugt
+gasspeicher_bericht.html
+gasspeicher_de.csv
+ndr_gasspeicher_2026.csv
+__pycache__/
+.DS_Store
