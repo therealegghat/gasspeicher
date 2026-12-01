@@ -34,6 +34,8 @@ Abgleich Bundesnetzagentur gegen NDR, 333 gemeinsame Tage (01.01.–29.11.2026):
 | `agsi` (mit Key, **derzeit aktiv**) | AGSI+ | AGSI+ | AGSI+, selbst berechnet: fest 2017–2021 (Standard, wie NDR), mit `--ref` änderbar |
 | `frei` (ohne Key, und automatischer Rückfall, wenn AGSI+ nicht erreichbar ist) | Bundesnetzagentur, für den neuesten Tag ggf. NDR | Bundesnetzagentur (ab April des Vorjahres) | NDR, 2017–2021 |
 
+**Speicherjahr:** Der Bericht zeigt Oktober bis September (2026/27 = 1.10.2026–30.9.2027), damit ein Winter nicht am Jahreswechsel zerschnitten wird. Verglichen wird trotzdem immer derselbe Kalendertag. Der Durchschnitt 2017–2021 bleibt wie beim NDR ein Mittel über die Kalenderjahre 2017 bis 2021 je Kalendertag; die Speicherjahre 2017/18–2021/22 würden sonst Januar bis September 2022 (Gaskrise) einschließen. Die Bundesnetzagentur rechnet dagegen in Speicherjahren April–März.
+
 Wie der NDR vergleicht das Skript standardmäßig mit dem **festen** Zeitraum 2017–2021, also der Zeit vor der Gaskrise. Mit `--ref gleitend --years 5` lässt sich stattdessen der Durchschnitt der letzten fünf Jahre nutzen.
 
 ### Abgleich AGSI+ gegen die anderen Quellen (01.12.2026)

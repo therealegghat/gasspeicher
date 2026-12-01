@@ -198,7 +198,7 @@ def _get(url: str) -> str:
         return resp.read().decode("utf-8")
 
 
-def fetch_ndr() -> tuple[list[dict], list[int]]:
+def fetch_ndr(fetch: bool = True) -> tuple[list[dict], list[int]]:
     """Holt die Daten hinter der NDR-Grafik (Datawrapper, kein API-Key nötig).
 
     Enthält nur das laufende Jahr und den Durchschnitt 2017–2021 in Prozent –
@@ -207,6 +207,8 @@ def fetch_ndr() -> tuple[list[dict], list[int]]:
     get = _get
     base = f"https://datawrapper.dwcdn.net/{NDR_CHART}/"
     try:
+        if not fetch:
+            raise RuntimeError("--no-fetch")
         # die Basis-URL leitet per Meta-Refresh auf die neueste Version um
         m = re.search(rf"{NDR_CHART}/(\d+)/", get(base))
         version = m.group(1) if m else None
@@ -215,7 +217,7 @@ def fetch_ndr() -> tuple[list[dict], list[int]]:
         print(f"Lade NDR-Grafikdaten (Datawrapper {NDR_CHART}, Version {version}) …")
         text = get(f"{base}{version}/dataset.csv")
         NDR_CSV_FILE.write_text(text, encoding="utf-8")
-    except (urllib.error.URLError, RuntimeError) as e:
+    except (OSError, RuntimeError) as e:
         if not NDR_CSV_FILE.exists():
             raise SystemExit(f"NDR-Daten nicht abrufbar: {e}")
         print(f"NDR-Daten nicht abrufbar ({e}), nutze zwischengespeicherte {NDR_CSV_FILE.name}.", file=sys.stderr)
@@ -318,7 +320,7 @@ def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float])
             "dwdBis": f"{last[1]:02d}/{last[0]}"}
 
 
-def fetch_bnetza() -> dict[str, float]:
+def fetch_bnetza(fetch: bool = True) -> dict[str, float]:
     """Holt den CSV-Export der Bundesnetzagentur (kein API-Key nötig).
 
     Enthält den Füllstand in % für das laufende und das vorige Speicherjahr
@@ -326,12 +328,14 @@ def fetch_bnetza() -> dict[str, float]:
     Rückgabe: {"YYYY-MM-DD": füllstand}
     """
     try:
+        if not fetch:
+            raise RuntimeError("--no-fetch")
         print("Lade Daten der Bundesnetzagentur (CSV-Export) …")
         text = _get(BNETZA_CSV_URL)
         if not text.lstrip().startswith(".") and ";" not in text[:200]:
             raise RuntimeError("unerwartetes Format")
         BNETZA_CSV_FILE.write_text(text, encoding="utf-8")
-    except (urllib.error.URLError, RuntimeError) as e:
+    except (OSError, RuntimeError) as e:
         if not BNETZA_CSV_FILE.exists():
             print(f"Bundesnetzagentur-Daten nicht abrufbar ({e}) – Vorjahresvergleich entfällt.", file=sys.stderr)
             return {}
@@ -372,12 +376,12 @@ def analyse_free(rows: list[dict], ref_years: list[int], bnetza: dict[str, float
     if not full:
         raise SystemExit("Keine Füllstände gefunden.")
     latest = dt.date.fromisoformat(max(full))
-    cur_year = latest.year
-    axis = [(dt.date(2023, 1, 1) + dt.timedelta(days=i)).strftime("%m-%d") for i in range(365)]
-    by_year: dict[int, dict[str, float]] = {}
+    cur_year = storage_year(latest)
+    axis = AXIS
+    by_year: dict[int, dict[str, float]] = {}  # nach Speicherjahr (Okt–Sep)
     for k, v in full.items():
         d = dt.date.fromisoformat(k)
-        by_year.setdefault(d.year, {})[md(d)] = v
+        by_year.setdefault(storage_year(d), {})[md(d)] = v
     avg_md = {md(dt.date.fromisoformat(r["date"])): r["avg"] for r in rows}
     smooth_md = {md(dt.date.fromisoformat(r["date"])): r.get("avgSmooth") for r in rows}
 
@@ -450,32 +454,46 @@ def md(d: dt.date) -> str:
     return "02-28" if (d.month, d.day) == (2, 29) else d.strftime("%m-%d")
 
 
+def storage_year(d: dt.date) -> int:
+    """Speicherjahr Oktober–September, benannt nach dem Startjahr (Okt. 2026–Sep. 2027 → 2026)."""
+    return d.year if d.month >= 10 else d.year - 1
+
+
+def sy_label(y: int) -> str:
+    return f"{y}/{str(y + 1)[2:]}"
+
+
+# Achse eines Speicherjahres: 1. Oktober bis 30. September (365 Tage, ohne 29.02.)
+AXIS = [(dt.date(2022, 10, 1) + dt.timedelta(days=i)).strftime("%m-%d") for i in range(365)]
+
+
 def analyse(rows: dict[str, dict], n_years: int, fixed: tuple[int, int] | None = None) -> dict:
     valid = {k: v for k, v in rows.items() if v["full"] is not None}
     if not valid:
         raise SystemExit("Keine Daten vorhanden.")
     latest = dt.date.fromisoformat(max(valid))
-    cur_year = latest.year
-    # fester Zeitraum (wie beim NDR 2017–2021) oder gleitend die letzten n Jahre
-    ref_years = list(range(fixed[0], fixed[1] + 1)) if fixed else list(range(cur_year - n_years, cur_year))
+    cur_year = storage_year(latest)
+    # Durchschnitt über Kalenderjahre wie beim NDR: fester Zeitraum (2017–2021) oder die letzten n Jahre
+    ref_years = list(range(fixed[0], fixed[1] + 1)) if fixed else list(range(latest.year - n_years, latest.year))
 
-    by_year: dict[int, dict[str, dict]] = {}
+    by_year: dict[int, dict[str, dict]] = {}  # nach Speicherjahr (Okt–Sep), für Kurven, Rang, Tabelle
+    by_cal: dict[int, dict[str, dict]] = {}   # nach Kalenderjahr, für den Durchschnitt
     for k, v in valid.items():
         d = dt.date.fromisoformat(k)
-        by_year.setdefault(d.year, {})[md(d)] = v
-    ref_years = [y for y in ref_years if y in by_year]
+        by_year.setdefault(storage_year(d), {})[md(d)] = v
+        by_cal.setdefault(d.year, {})[md(d)] = v
+    ref_years = [y for y in ref_years if y in by_cal]
 
-    # Kalenderachse (365 Tage, ohne 29.02.)
-    axis = [(dt.date(2023, 1, 1) + dt.timedelta(days=i)).strftime("%m-%d") for i in range(365)]
+    axis = AXIS
 
     def series(year: int, field: str = "full"):
         return [by_year.get(year, {}).get(a, {}).get(field) for a in axis]
 
     stats = {"avg": [], "min": [], "max": [], "avgTwh": []}
     for a in axis:
-        vals = [by_year[y][a]["full"] for y in ref_years if a in by_year[y]]
-        twh = [by_year[y][a]["gasInStorage"] for y in ref_years
-               if a in by_year[y] and by_year[y][a]["gasInStorage"] is not None]
+        vals = [by_cal[y][a]["full"] for y in ref_years if a in by_cal[y]]
+        twh = [by_cal[y][a]["gasInStorage"] for y in ref_years
+               if a in by_cal[y] and by_cal[y][a]["gasInStorage"] is not None]
         stats["avg"].append(round(sum(vals) / len(vals), 2) if vals else None)
         stats["min"].append(min(vals) if vals else None)
         stats["max"].append(max(vals) if vals else None)
@@ -616,7 +634,7 @@ def print_summary(r: dict) -> None:
     print(f"  Füllstand:            {fmt(k['full'], 2, unit=' %')}{twh}")
     if k["prevFull"] is not None:
         twh = f" / {fmt(k['dPrevTwh'], 1, True, ' TWh')}" if k["dPrevTwh"] is not None else ""
-        print(f"  Vorjahr ({r['curYear']-1}):        {fmt(k['prevFull'], 2, unit=' %')}  "
+        print(f"  Vorjahr ({sy_label(r['curYear'] - 1)}):    {fmt(k['prevFull'], 2, unit=' %')}  "
               f"→ Differenz {fmt(k['dPrevPp'], 1, True, ' Pp')}{twh} ({fmt(k['dPrevRel'], 1, True, ' %')})")
     else:
         print("  Vorjahr:              nicht verfügbar")
@@ -812,7 +830,9 @@ const de = (v, d = 1, sign = false, unit = "") => v == null ? "–" :
   (sign && v > 0 ? "+" : "") + v.toLocaleString("de-DE", {minimumFractionDigits: d, maximumFractionDigits: d}).replace("-", "−") + unit;
 const dDate = iso => new Date(iso + "T00:00:00").toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit", year: "numeric"});
 const cls = v => v == null ? "" : v < 0 ? "neg" : "pos";
-const k = R.kpi, Y = R.curYear;
+const k = R.kpi, Y = R.curYear;  // Startjahr des Speicherjahres (Okt–Sep)
+const syl = y => `${y}/${String(y + 1).slice(2)}`;
+const YL = syl(Y), PL = syl(Y - 1);
 const yrs = R.refYears.length ? `${R.refYears[0]}–${R.refYears[R.refYears.length - 1]}` : "Vorjahre";
 const refLabel = `Ø ${yrs}`;
 const isFree = R.source === "frei";
@@ -820,7 +840,7 @@ const hasPrev = R.prev.some(v => v != null);
 const hasBand = R.stats.min.some(v => v != null);
 const hasTwh = k.twh != null;
 const avgLine = (R.stats.avgSmooth && R.stats.avgSmooth.some(v => v != null)) ? R.stats.avgSmooth : R.stats.avg;
-const dates = R.axis.map(a => new Date(Y, +a.slice(0, 2) - 1, +a.slice(3)));
+const dates = R.axis.map(a => { const mo = +a.slice(0, 2); return new Date(mo >= 10 ? Y : Y + 1, mo - 1, +a.slice(3)); });
 const lastIdx = R.cur.reduce((acc, v, i) => v != null ? i : acc, -1);
 const MONTHS = ["Jan", "Feb", "März", "Apr", "Mai", "Juni", "Juli", "Aug", "Sep", "Okt", "Nov", "Dez"];
 
@@ -835,7 +855,7 @@ document.getElementById("kpis").innerHTML = `
     <div class="value">${de(k.full, 1, false, " %")}</div>
     <div class="detail">${hasTwh ? `${de(k.twh, 1, false, " TWh")} von ${de(k.wgv, 1, false, " TWh")} Kapazität` : "Anteil der Speicherkapazität"}</div></div>` +
   (k.prevFull != null ? `
-  <div class="kpi"><div class="label">vs. Vorjahr (${Y - 1})</div>
+  <div class="kpi"><div class="label">vs. Vorjahr (${PL})</div>
     <div class="value ${cls(k.dPrevPp)}">${de(k.dPrevPp, 1, true, " Pp")}</div>
     <div class="detail">${k.dPrevTwh != null ? de(k.dPrevTwh, 1, true, " TWh") + " · " : ""}${de(k.dPrevRel, 1, true, " %")} · Vorjahr ${de(k.prevFull, 1, false, " %")}</div></div>` : "") + `
   <div class="kpi"><div class="label">vs. ${refLabel}</div>
@@ -844,22 +864,22 @@ document.getElementById("kpis").innerHTML = `
   (k.rank != null ? `
   <div class="kpi"><div class="label">Einordnung</div>
     <div class="value">${k.rankOf - k.rank + 1}. <span style="font-size:18px;font-weight:500">von ${k.rankOf}</span></div>
-    <div class="detail">${k.rank === 1 ? "niedrigster" : k.rank === k.rankOf ? "höchster" : "Rang vom höchsten"} Stand an diesem Tag seit ${R.history[R.history.length - 1].year}</div></div>` : "");
+    <div class="detail">${k.rank === 1 ? "niedrigster" : k.rank === k.rankOf ? "höchster" : "Rang vom höchsten"} Stand an diesem Tag seit ${syl(R.history[R.history.length - 1].year)}</div></div>` : "");
 
 /* ---------- Legenden ---------- */
 const lg = (style, text) => `<span><svg width="22" height="10" aria-hidden="true">${style}</svg>${text}</span>`;
 const lgLine = (color, w = 3, dash = "") =>
   `<line x1="1" y1="5" x2="21" y2="5" stroke="var(${color})" stroke-width="${w}" stroke-linecap="round" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`;
 const legendLevel =
-  lg(lgLine("--cur") + `<circle cx="11" cy="5" r="3.5" fill="var(--card)" stroke="var(--cur)" stroke-width="2"/>`, `aktueller Füllstand ${Y}`) +
-  (hasPrev ? lg(lgLine("--prev", 1.75), `Vorjahr ${Y - 1}`) : "") +
+  lg(lgLine("--cur") + `<circle cx="11" cy="5" r="3.5" fill="var(--card)" stroke="var(--cur)" stroke-width="2"/>`, `aktueller Füllstand ${YL}`) +
+  (hasPrev ? lg(lgLine("--prev", 1.75), `Vorjahr ${PL}`) : "") +
   lg(lgLine("--avg", 2, "0.1 4.5"), `Durchschnitt ${yrs}`) +
   lg(`<rect x="1" y="0" width="20" height="10" rx="2" fill="var(--gap-fill)"/>`, "Abstand zum Durchschnitt") +
   (hasBand ? lg(`<rect x="1" y="0" width="20" height="10" rx="2" fill="var(--band)"/>`, `Min–Max ${yrs}`) : "");
 document.getElementById("legend2").innerHTML =
-  lg(lgLine("--gap", 2.5) , `vs. Durchschnitt ${yrs}`) + (hasPrev ? lg(lgLine("--prev", 2), `vs. Vorjahr ${Y - 1}`) : "");
+  lg(lgLine("--gap", 2.5) , `vs. Durchschnitt ${yrs}`) + (hasPrev ? lg(lgLine("--prev", 2), `vs. Vorjahr ${PL}`) : "");
 document.getElementById("source1").innerHTML = isFree
-  ? `Durchschnitt: geglätteter Mittelwert ${yrs} (NDR). Vorjahr erst ab April ${Y - 1} verfügbar (Bundesnetzagentur). Gastag beginnt um 6 Uhr.`
+  ? `Durchschnitt: geglätteter Mittelwert ${yrs} (NDR). Vorjahr nur so weit, wie die Bundesnetzagentur Daten liefert (zwei Speicherjahre April–März). Gastag beginnt um 6 Uhr.`
   : `Gastag beginnt um 6 Uhr.`;
 
 /* ---------- gemeinsame Diagramm-Bausteine ---------- */
@@ -870,13 +890,13 @@ function frame(el, height, right) {
   const m = {top: 14, right: right ? right(narrow) : (narrow ? 50 : 64), bottom: 28, left: 38};
   const svg = d3.select(el).append("svg").attr("width", W).attr("height", H)
     .attr("role", "img");
-  const x = d3.scaleTime().domain([new Date(Y, 0, 1), new Date(Y, 11, 31)]).range([m.left, W - m.right]);
+  const x = d3.scaleTime().domain([new Date(Y, 9, 1), new Date(Y + 1, 8, 30)]).range([m.left, W - m.right]);
   return {svg, W, H, m, x, narrow};
 }
 
 function xAxis(f) {
   const {svg, H, m, x, narrow} = f;
-  const ticks = d3.timeMonth.range(new Date(Y, 0, 1), new Date(Y + 1, 0, 1), narrow ? 3 : 1);
+  const ticks = d3.timeMonth.range(new Date(Y, 9, 1), new Date(Y + 1, 9, 1), narrow ? 3 : 1);
   const g = svg.append("g").attr("class", "axis");
   g.append("line").attr("x1", x.range()[0]).attr("x2", x.range()[1])
     .attr("y1", H - m.bottom).attr("y2", H - m.bottom).attr("stroke", css("--axis"));
@@ -884,7 +904,7 @@ function xAxis(f) {
     g.append("line").attr("x1", x(t)).attr("x2", x(t)).attr("y1", H - m.bottom).attr("y2", H - m.bottom + 5)
       .attr("stroke", css("--axis"));
     g.append("text").attr("x", x(t)).attr("y", H - m.bottom + 19).attr("text-anchor", t.getMonth() === 0 ? "start" : "middle")
-      .text(MONTHS[t.getMonth()] + (t.getMonth() === 0 && !narrow ? ` '${String(Y).slice(2)}` : ""));
+      .text(MONTHS[t.getMonth()] + (t.getMonth() === 0 ? ` '${String(Y + 1).slice(2)}` : ""));
   });
 }
 
@@ -921,8 +941,8 @@ function tipHtml(i) {
   if (c == null && p == null && a == null) return null;
   const day = dates[i].toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"});
   const rows = [];
-  if (c != null) rows.push(`<div class="row">${dot("--cur")}${Y}: <b>${de(c, 1, false, " %")}</b></div>`);
-  if (p != null) rows.push(`<div class="row">${dot("--prev")}${Y - 1}: ${de(p, 1, false, " %")}` +
+  if (c != null) rows.push(`<div class="row">${dot("--cur")}${YL}: <b>${de(c, 1, false, " %")}</b></div>`);
+  if (p != null) rows.push(`<div class="row">${dot("--prev")}${PL}: ${de(p, 1, false, " %")}` +
     (c != null ? ` <span class="${cls(c - p)}">(${de(c - p, 1, true, " Pp")})</span>` : "") + `</div>`);
   if (a != null) rows.push(`<div class="row">${dot("--avg")}${refLabel}: ${de(a, 1, false, " %")}` +
     (c != null ? ` <span class="${cls(c - a)}">(${de(c - a, 1, true, " Pp")})</span>` : "") + `</div>`);
@@ -937,7 +957,7 @@ if (ref === "prev" && !hasPrev) ref = "avg";
 
 const refArr = () => ref === "prev" ? R.prev : avgLine;
 const diffArr = () => ref === "prev" ? R.diffPrev : R.diffAvg;
-const refName = () => ref === "prev" ? `Vorjahr ${Y - 1}` : `Durchschnitt ${yrs}`;
+const refName = () => ref === "prev" ? `Vorjahr ${PL}` : `Durchschnitt ${yrs}`;
 const refShort = () => ref === "prev" ? "Vorjahr" : `Ø ${yrs}`;
 // Wochenbalken: jeder 7. Tag, rückwärts vom aktuellen Stand, damit der letzte Balken „heute“ ist
 const barIdx = () => { const out = [];
@@ -954,7 +974,7 @@ function tipDiff(i) {
   const other = ref === "prev" ? R.diffAvg[i] : (hasPrev ? R.diffPrev[i] : null);
   return `<div class="muted">${day}</div>` +
     `<div><span class="big ${cls(d)}">${de(d, 1, true, " Pp")}</span> zum ${refShort()}</div>` +
-    `<div class="muted">${Y}: ${de(c, 1, false, " %")} · ${refShort()}: ${de(r, 1, false, " %")}</div>` +
+    `<div class="muted">${YL}: ${de(c, 1, false, " %")} · ${refShort()}: ${de(r, 1, false, " %")}</div>` +
     (other != null ? `<div class="muted">zum ${ref === "prev" ? `Ø ${yrs}` : "Vorjahr"}: ${de(other, 1, true, " Pp")}</div>` : "");
 }
 
@@ -979,20 +999,20 @@ function updateControls() {
   const note = document.getElementById("mainNote");
   note.hidden = view === "level";
   note.textContent = view === "combo"
-    ? `Über der Nulllinie: Füllstand ${Y} (blau) und was zum ${refName()} fehlt (hellrot). Unter der Nulllinie steht dieselbe Lücke noch einmal als roter Balken, im gleichen Maßstab. Wochenwerte.`
+    ? `Über der Nulllinie: Füllstand ${YL} (blau) und was zum ${refName()} fehlt (hellrot). Unter der Nulllinie steht dieselbe Lücke noch einmal als roter Balken, im gleichen Maßstab. Wochenwerte.`
     : view === "stack"
-    ? `Jeder Balken ist so hoch wie der Vergleichswert (${refName()}). Blau ist das Gas, das ${Y} im Speicher ist; rot ist, was dazu fehlt. Wochenwerte.`
+    ? `Jeder Balken ist so hoch wie der Vergleichswert (${refName()}). Blau ist das Gas, das ${YL} im Speicher ist; rot ist, was dazu fehlt. Wochenwerte.`
     : `Die Nulllinie ist der Vergleichswert (${refName()}). Jeder Balken zeigt den Abstand in Prozentpunkten. Wochenwerte.`;
   const anyAbove = barIdx().some(i => diffArr()[i] > 0);
   const sw = c => `<rect x="1" y="0" width="20" height="10" rx="2" fill="${c}"/>`;
   document.getElementById("legend1").innerHTML = view === "level" ? legendLevel
     : view === "combo"
-      ? lg(sw("var(--cur)"), `Füllstand ${Y}`) + lg(lgLine("--avg", 2, "0.1 4.5"), refName()) +
+      ? lg(sw("var(--cur)"), `Füllstand ${YL}`) + lg(lgLine("--avg", 2, "0.1 4.5"), refName()) +
         lg(`<rect x="1" y="0" width="9" height="10" rx="2" fill="var(--gap)" opacity=".38"/><rect x="12" y="0" width="9" height="10" rx="2" fill="var(--gap)"/>`,
            `fehlt zum ${refShort()} (oben hell, unten als Balken)`) +
         (anyAbove ? lg(sw("var(--pos)"), `über ${refShort()}`) : "")
     : view === "stack"
-      ? lg(sw("var(--cur)").replace("<rect", `<rect opacity=".35"`), `Füllstand ${Y}`) + lg(sw("var(--gap)"), `fehlt zum ${refShort()}`) +
+      ? lg(sw("var(--cur)").replace("<rect", `<rect opacity=".35"`), `Füllstand ${YL}`) + lg(sw("var(--gap)"), `fehlt zum ${refShort()}`) +
         (anyAbove ? lg(sw("var(--pos)"), `über ${refShort()}`) : "")
       : lg(sw("var(--gap)"), `unter ${refShort()}`) + (anyAbove ? lg(sw("var(--pos)"), `über ${refShort()}`) : "");
 }
@@ -1015,7 +1035,7 @@ function drawStack() {
   const f = frame(el, n => n ? 330 : 440, n => n ? 92 : 128);
   const {svg, W, m, x, narrow} = f, H = f.H;
   const y = d3.scaleLinear().domain([0, 100]).range([H - m.bottom, m.top]);
-  svg.attr("aria-label", `Füllstand ${Y} und fehlende Menge bis zum ${refName()}, wöchentlich`);
+  svg.attr("aria-label", `Füllstand ${YL} und fehlende Menge bis zum ${refName()}, wöchentlich`);
   const g = svg.append("g").attr("class", "axis");
   [0, 25, 50, 75, 100].forEach(v => {
     if (v > 0) g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", css("--grid"));
@@ -1062,7 +1082,7 @@ function drawDiff() {
   const vals = bars.map(i => D[i]);
   const lo = Math.min(-5, d3.min(vals) ?? 0), hi = Math.max(5, d3.max(vals) ?? 0), pad = (hi - lo) * .1;
   const y = d3.scaleLinear().domain([lo < -5 ? lo - pad : lo, hi > 5 ? hi + pad : hi]).nice().range([H - m.bottom, m.top]);
-  svg.attr("aria-label", `Abstand des Füllstands ${Y} zum ${refName()} in Prozentpunkten, wöchentlich`);
+  svg.attr("aria-label", `Abstand des Füllstands ${YL} zum ${refName()} in Prozentpunkten, wöchentlich`);
   const g = svg.append("g").attr("class", "axis");
   y.ticks(narrow ? 5 : 8).forEach(v => {
     if (v !== 0) g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", css("--grid"));
@@ -1115,7 +1135,7 @@ function drawCombo() {
   const yTop = v => y0 - v * u;                                    // Füllstand
   const zLow = y0 + sep + lowHi * u;                               // Null des Abstandsfelds
   const yLow = v => zLow - v * u;
-  svg.attr("aria-label", `Füllstand ${Y} oberhalb der Nulllinie, Abstand zum ${refName()} unterhalb, wöchentlich`);
+  svg.attr("aria-label", `Füllstand ${YL} oberhalb der Nulllinie, Abstand zum ${refName()} unterhalb, wöchentlich`);
 
   const g = svg.append("g").attr("class", "axis");
   [25, 50, 75, 100].forEach(v => {
@@ -1212,7 +1232,7 @@ function drawMain() {
   const f = frame(el, n => n ? 330 : 440, n => n ? 92 : 128);
   const {svg, W, H, m, x, narrow} = f;
   const y = d3.scaleLinear().domain([0, 100]).range([H - m.bottom, m.top]);
-  svg.attr("aria-label", `Füllstand ${Y} im Vergleich zu Vorjahr und Durchschnitt`);
+  svg.attr("aria-label", `Füllstand ${YL} im Vergleich zu Vorjahr und Durchschnitt`);
 
   // Gitter
   const g = svg.append("g").attr("class", "axis");
@@ -1565,6 +1585,7 @@ function drawClim() {
       {x: cx, y: cy - 13, a: "middle", b: {x0: cx - tw / 2, x1: cx + tw / 2, y0: cy - 13 - th + 3, y1: cy - 10}},
       {x: cx, y: cy + 23, a: "middle", b: {x0: cx - tw / 2, x1: cx + tw / 2, y0: cy + 11, y1: cy + 24}},
     ].filter(c => c.b.x0 >= m.left - 4 && c.b.x1 <= W);
+    if (!cand.length) cand.push({x: cx + 11, y: cy + 4, a: "start", b: {x0: cx, x1: cx, y0: cy, y1: cy}});
     const ok = cand.find(c => !boxes.some(bx => hit(c.b, bx))) || cand[0];
     boxes.push(ok.b);
     place[w.label] = ok;
@@ -1601,9 +1622,9 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
 if (R.history.length < 2) document.getElementById("hist").closest(".card").style.display = "none";
 document.getElementById("histTitle").textContent = `Stand am ${dDate(k.date).slice(0, 6)}`;
 document.getElementById("hist").innerHTML =
-  `<tr><th>Jahr</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ zu ${Y}</th></tr>` +
+  `<tr><th>Speicherjahr</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ zu ${YL}</th></tr>` +
   R.history.map(h => { const d = h.year === Y ? null : k.full - h.full;
-    return `<tr class="${h.year === Y ? "current" : ""}"><td>${h.year}</td><td>${de(h.full, 1, false, " %")}</td>
+    return `<tr class="${h.year === Y ? "current" : ""}"><td>${syl(h.year)}</td><td>${de(h.full, 1, false, " %")}</td>
       ${hasTwh ? `<td>${de(h.twh, 1)}</td>` : ""}<td class="${d == null ? "" : cls(d)}">${d == null ? "" : de(d, 1, true, " Pp")}</td></tr>`; }).join("");
 
 document.getElementById("days").innerHTML =
@@ -1614,10 +1635,10 @@ document.getElementById("days").innerHTML =
 
 document.getElementById("footer").innerHTML =
   `Erzeugt ${new Date(R.generated).toLocaleString("de-DE")} · Daten: ` +
-  (isFree ? `<a href="https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html">Bundesnetzagentur</a> (Füllstand ${Y} und ${Y - 1}), ` +
+  (isFree ? `<a href="https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html">Bundesnetzagentur</a> (Füllstand ${YL} und ${PL}), ` +
             `<a href="https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html">NDR</a> (Durchschnitt ${yrs}); Basis jeweils <a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `
           : `<a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `) +
-  `Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.<br>` +
+  `Speicherjahr = Oktober bis September (2026/27 = 1.10.2026–30.9.2027). Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.<br>` +
   (isFree
     ? `Aktualität: Alle Quellen beruhen auf AGSI+, das den Füllstand eines Gastags am Folgeabend veröffentlicht (19:30/23:00 Uhr). ` +
       `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. `
@@ -1675,7 +1696,7 @@ def main() -> None:
             print(f"\nAGSI+ nicht erreichbar ({e}) – weiche auf Bundesnetzagentur + NDR aus.\n")
             source = "frei"
     if source == "frei":
-        result = analyse_free(*fetch_ndr(), fetch_bnetza())
+        result = analyse_free(*fetch_ndr(not args.no_fetch), fetch_bnetza(not args.no_fetch))
     else:
         if source == "demo":
             rows = demo_data(args.since)
