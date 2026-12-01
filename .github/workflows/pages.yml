@@ -27,6 +27,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # AGSI-Historie zwischenspeichern: dann werden nur die letzten Tage neu geladen
+      - uses: actions/cache@v4
+        with:
+          path: gasspeicher_de.csv
+          key: agsi-${{ github.run_id }}
+          restore-keys: agsi-
       - name: Daten holen und Bericht erzeugen
         env:
           # optional: Repository-Secret AGSI_API_KEY anlegen, dann wird AGSI+ genutzt

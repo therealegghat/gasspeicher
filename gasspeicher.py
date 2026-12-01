@@ -104,7 +104,14 @@ def fetch_page(key: str, start: dt.date, end: dt.date, page: int) -> dict:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             if payload.get("error"):
-                raise RuntimeError(f"AGSI-Fehler: {payload.get('error')} – {payload.get('message')}")
+                msg = f"AGSI-Fehler: {payload.get('error')} – {payload.get('message')}"
+                # ungültiger Key → sofort abbrechen; sonstige Serverfehler (z. B. "Try/Catch error") wiederholen
+                if "denied" in str(payload.get("error")).lower() or attempt == 5:
+                    raise RuntimeError(msg)
+                wait = 2 ** attempt * 2
+                print(f"  {msg}, neuer Versuch in {wait}s …", file=sys.stderr)
+                time.sleep(wait)
+                continue
             return payload
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503, 504):
