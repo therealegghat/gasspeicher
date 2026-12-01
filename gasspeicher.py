@@ -1166,7 +1166,10 @@ document.getElementById("footer").innerHTML =
   (isFree ? `<a href="https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html">Bundesnetzagentur</a> (Füllstand ${Y} und ${Y - 1}), ` +
             `<a href="https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html">NDR</a> (Durchschnitt ${yrs}); Basis jeweils AGSI+ / GIE. `
           : `<a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `) +
-  `Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.`;
+  `Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.<br>` +
+  `Aktualität: Alle Quellen beruhen auf AGSI+, das den Füllstand eines Gastags am Folgeabend veröffentlicht (19:30/23:00 Uhr). ` +
+  `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. ` +
+  `<a href="https://github.com/therealegghat/gasspeicher/blob/main/DATENQUELLEN.md">Datenquellen im Vergleich</a>`;
 </script>
 </body>
 </html>

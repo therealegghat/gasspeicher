@@ -5,6 +5,8 @@ Crawler und Bericht zu den Füllständen der deutschen Gasspeicher – mit Absta
 - Ohne Key: Vorjahr von der Bundesnetzagentur, Durchschnitt aus der NDR-Grafik (beide auf Basis AGSI+/GIE).
 - Mit AGSI-Key (`AGSI_API_KEY` in `.env` bzw. als Repository-Secret): Daten direkt von AGSI+ ab 2015.
 
+Wann welche Quelle aktualisiert und wie gut sie übereinstimmen: [DATENQUELLEN.md](DATENQUELLEN.md).
+
 Lokal:
 
 ```bash

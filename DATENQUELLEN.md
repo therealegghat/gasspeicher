@@ -1,0 +1,56 @@
+# Datenquellen im Vergleich
+
+Stand der Prüfung: 01.12.2026. Alle drei Quellen beruhen letztlich auf **AGSI+** (Gas Infrastructure Europe). Die Speicherbetreiber melden dort täglich, Bundesnetzagentur und NDR bereiten diese Meldungen nur auf.
+
+## Überblick
+
+| | AGSI+ | NDR (Datawrapper-Grafik) | Bundesnetzagentur |
+|---|---|---|---|
+| **Herkunft** | Meldungen der Speicherbetreiber (Pflicht unter REMIT seit 7.4.2016) | AGSI+ | AGSI+ (laut eigener Angabe) |
+| **Gastag D verfügbar** | D+1 um 19:30 Uhr, zweiter Lauf 23:00 Uhr | D+2 gegen 04:36 Uhr | D+2 gegen 09:00 Uhr |
+| **Wochenende** | ja | ja | nein, nur werktags, wird montags nachgeholt |
+| **Inhalt** | Füllstand %, Gas im Speicher (TWh), Kapazität, Ein-/Ausspeisung; je Land, Betreiber und Speicher | Füllstand % des laufenden Jahres, Durchschnitt 2017–2021 (roh und geglättet) | Füllstand % des laufenden und des vorigen Speicherjahres (April–März) |
+| **Genauigkeit** | 2 Nachkommastellen | 1 Nachkommastelle | 2 Nachkommastellen |
+| **Zeitraum** | ab 2011, vollständig ab April 2016 | nur laufendes Jahr | nur 2 Speicherjahre |
+| **Bezugsgröße** | Arbeitsgasvolumen (maximale technische, langfristig vermarktbare Kapazität) | wie AGSI+ | Arbeitsgas, ohne Kissengas |
+| **Rückwirkende Korrekturen** | möglich (Nachmeldungen) | übernimmt den Stand zum Abrufzeitpunkt | „können sich durch Nachmeldungen rückwirkend ändern“ |
+| **Zugang** | API mit kostenlosem Key (Registrierung) | frei, aber keine offizielle Schnittstelle, nur die Daten einer Grafik | frei, CSV-Export einer Webseite |
+| **Stabilität** | offizielle API | kann sich jederzeit ändern oder verschwinden | Exportformat kann sich ändern |
+
+Ein **Gastag** läuft von 06:00 bis 06:00 Uhr (MEZ; 05:00–05:00 UTC). Der Wert „Gastag 29.11.“ ist also der Füllstand am Morgen des 30.11.
+
+## Stimmen die Werte überein?
+
+Abgleich Bundesnetzagentur gegen NDR, 333 gemeinsame Tage (01.01.–29.11.2026):
+
+- 306 Tage identisch auf eine Nachkommastelle gerundet
+- größte Abweichung **0,07 Pp**, an fünf Tagen im Januar und Februar, vermutlich nachträgliche Korrekturen nach dem Abruf durch eine der beiden Quellen
+- inhaltlich also dieselben Daten
+
+## Was das Skript nutzt
+
+| Modus | aktueller Füllstand | Vorjahr | Durchschnitt |
+|---|---|---|---|
+| `frei` (ohne Key, derzeit aktiv) | Bundesnetzagentur, für den neuesten Tag ggf. NDR | Bundesnetzagentur (ab April des Vorjahres) | NDR, 2017–2021 |
+| `agsi` (mit Key) | AGSI+ | AGSI+ | AGSI+, letzte 5 Jahre (gleitend) |
+
+Hinweis: Der NDR vergleicht bewusst mit dem **festen** Zeitraum 2017–2021, also der Zeit vor der Gaskrise. Der AGSI-Modus rechnet bisher einen **gleitenden** Durchschnitt der letzten fünf Jahre. Die beiden Werte sind deshalb nicht direkt vergleichbar.
+
+## Zeitplan der automatischen Aktualisierung
+
+Die GitHub Action läuft täglich zweimal:
+
+- **05:15 Uhr**: nach dem NDR-Update, bringt den neuesten Tag auch am Wochenende
+- **09:45 Uhr**: nach dem Update der Bundesnetzagentur (werktags)
+
+Mit AGSI-Key wäre ein Lauf um **23:15 Uhr** am schnellsten: Er hätte den Vortag rund sechs Stunden früher als NDR und Bundesnetzagentur.
+
+## Quellen
+
+- AGSI+, Datendefinition und Veröffentlichungszeiten: https://agsi.gie.eu/data-definition
+- AGSI+ API und Registrierung: https://agsi.gie.eu/account
+- Bundesnetzagentur, Speicherfüllstände: https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html
+- NDR, Gasspeicher in Deutschland: https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html
+- Datawrapper-Grafik des NDR: https://datawrapper.dwcdn.net/QURq1/
+
+Die Uhrzeiten von NDR (Zeitstempel der Versionen 69–72) und Bundesnetzagentur („Letzte Aktualisierung 01.12.2026, 08:56“) sind Beobachtungen, keine zugesicherten Zeiten.
