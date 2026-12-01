@@ -21,7 +21,8 @@ Damit reichen die Daten nur bis April des Vorjahres zurück, und es gibt keine T
 Aufruf:
   python3 gasspeicher.py                 # Daten aktualisieren + Bericht
   python3 gasspeicher.py --source frei   # freie Quellen erzwingen (ohne Key)
-  python3 gasspeicher.py --years 10      # Durchschnitt über 10 Vorjahre
+  python3 gasspeicher.py --ref 2010-2020 # anderer fester Vergleichszeitraum (Standard 2017–2021)
+  python3 gasspeicher.py --ref gleitend --years 5   # Durchschnitt der letzten 5 Jahre
   python3 gasspeicher.py --no-fetch      # nur Bericht aus vorhandener CSV
   python3 gasspeicher.py --demo          # Testlauf mit synthetischen Daten
 
@@ -351,13 +352,14 @@ def md(d: dt.date) -> str:
     return "02-28" if (d.month, d.day) == (2, 29) else d.strftime("%m-%d")
 
 
-def analyse(rows: dict[str, dict], n_years: int) -> dict:
+def analyse(rows: dict[str, dict], n_years: int, fixed: tuple[int, int] | None = None) -> dict:
     valid = {k: v for k, v in rows.items() if v["full"] is not None}
     if not valid:
         raise SystemExit("Keine Daten vorhanden.")
     latest = dt.date.fromisoformat(max(valid))
     cur_year = latest.year
-    ref_years = [y for y in range(cur_year - n_years, cur_year)]
+    # fester Zeitraum (wie beim NDR 2017–2021) oder gleitend die letzten n Jahre
+    ref_years = list(range(fixed[0], fixed[1] + 1)) if fixed else list(range(cur_year - n_years, cur_year))
 
     by_year: dict[int, dict[str, dict]] = {}
     for k, v in valid.items():
@@ -1167,8 +1169,11 @@ document.getElementById("footer").innerHTML =
             `<a href="https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html">NDR</a> (Durchschnitt ${yrs}); Basis jeweils AGSI+ / GIE. `
           : `<a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `) +
   `Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.<br>` +
-  `Aktualität: Alle Quellen beruhen auf AGSI+, das den Füllstand eines Gastags am Folgeabend veröffentlicht (19:30/23:00 Uhr). ` +
-  `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. ` +
+  (isFree
+    ? `Aktualität: Alle Quellen beruhen auf AGSI+, das den Füllstand eines Gastags am Folgeabend veröffentlicht (19:30/23:00 Uhr). ` +
+      `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. `
+    : `Aktualität: AGSI+ veröffentlicht den Füllstand eines Gastags am Folgeabend (19:30, Nachlieferungen 23:00 Uhr). ` +
+      `Durchschnitt ${yrs} selbst berechnet; er stimmt mit dem des NDR auf ±0,05 Pp überein. `) +
   `<a href="https://github.com/therealegghat/gasspeicher/blob/main/DATENQUELLEN.md">Datenquellen im Vergleich</a>`;
 </script>
 </body>
@@ -1185,7 +1190,10 @@ def write_html(r: dict, demo: bool) -> None:
 # --------------------------------------------------------------------------- #
 def main() -> None:
     ap = argparse.ArgumentParser(description="Gasspeicher-Füllstände Deutschland (AGSI+) crawlen und visualisieren")
-    ap.add_argument("--years", type=int, default=5, help="Anzahl Vorjahre für den Durchschnitt (Standard: 5)")
+    ap.add_argument("--ref", default="2017-2021",
+                    help="Vergleichszeitraum für den Durchschnitt (AGSI): z. B. 2017-2021 (Standard, wie NDR) "
+                         "oder 'gleitend' für die letzten --years Jahre")
+    ap.add_argument("--years", type=int, default=5, help="Anzahl Vorjahre bei --ref gleitend (Standard: 5)")
     ap.add_argument("--since", type=dt.date.fromisoformat, default=DEFAULT_SINCE,
                     help=f"Startdatum für den ersten Download (Standard: {DEFAULT_SINCE})")
     ap.add_argument("--no-fetch", action="store_true", help="nichts herunterladen, nur vorhandene CSV auswerten")
@@ -1198,6 +1206,7 @@ def main() -> None:
     args = ap.parse_args()
 
     source = "demo" if args.demo else args.source
+    auto = source == "auto"
     key = load_api_key() if source in ("auto", "agsi") and not args.no_fetch else None
     if source == "auto":
         if key or args.no_fetch:
@@ -1207,6 +1216,14 @@ def main() -> None:
             print("Kein AGSI-API-Key gefunden – nutze Bundesnetzagentur + NDR (ohne Key).\n"
                   "Für längere Historie und TWh: Key von https://agsi.gie.eu/account in .env als AGSI_API_KEY=… eintragen.\n")
 
+    result = None
+    if source == "agsi" and auto and key:
+        # automatischer Modus: fällt AGSI aus, auf die freien Quellen ausweichen statt abzubrechen
+        try:
+            rows = update_data(key, args.since)
+        except Exception as e:  # noqa: BLE001 – jede Störung soll den Rückfall auslösen
+            print(f"\nAGSI+ nicht erreichbar ({e}) – weiche auf Bundesnetzagentur + NDR aus.\n")
+            source = "frei"
     if source == "frei":
         result = analyse_free(*fetch_ndr(), fetch_bnetza())
     else:
@@ -1218,8 +1235,16 @@ def main() -> None:
             if not key:
                 sys.exit("Kein API-Key gefunden. Kostenlos registrieren auf https://agsi.gie.eu/account und dann\n"
                          "  AGSI_API_KEY=dein_key  in die Datei .env neben diesem Skript schreiben.")
-            rows = update_data(key, args.since)
-        result = analyse(rows, args.years)
+            if not (auto and key):
+                rows = update_data(key, args.since)
+        fixed = None
+        if args.ref != "gleitend":
+            try:
+                a, b = (int(x) for x in args.ref.split("-"))
+            except ValueError:
+                raise SystemExit("--ref erwartet z. B. 2017-2021 oder 'gleitend'.")
+            fixed = (min(a, b), max(a, b))
+        result = analyse(rows, args.years, fixed)
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):

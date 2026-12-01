@@ -31,19 +31,25 @@ Abgleich Bundesnetzagentur gegen NDR, 333 gemeinsame Tage (01.01.–29.11.2026):
 
 | Modus | aktueller Füllstand | Vorjahr | Durchschnitt |
 |---|---|---|---|
-| `frei` (ohne Key, derzeit aktiv) | Bundesnetzagentur, für den neuesten Tag ggf. NDR | Bundesnetzagentur (ab April des Vorjahres) | NDR, 2017–2021 |
-| `agsi` (mit Key) | AGSI+ | AGSI+ | AGSI+, letzte 5 Jahre (gleitend) |
+| `agsi` (mit Key, **derzeit aktiv**) | AGSI+ | AGSI+ | AGSI+, selbst berechnet: fest 2017–2021 (Standard, wie NDR), mit `--ref` änderbar |
+| `frei` (ohne Key, und automatischer Rückfall, wenn AGSI+ nicht erreichbar ist) | Bundesnetzagentur, für den neuesten Tag ggf. NDR | Bundesnetzagentur (ab April des Vorjahres) | NDR, 2017–2021 |
 
-Hinweis: Der NDR vergleicht bewusst mit dem **festen** Zeitraum 2017–2021, also der Zeit vor der Gaskrise. Der AGSI-Modus rechnet bisher einen **gleitenden** Durchschnitt der letzten fünf Jahre. Die beiden Werte sind deshalb nicht direkt vergleichbar.
+Wie der NDR vergleicht das Skript standardmäßig mit dem **festen** Zeitraum 2017–2021, also der Zeit vor der Gaskrise. Mit `--ref gleitend --years 5` lässt sich stattdessen der Durchschnitt der letzten fünf Jahre nutzen.
+
+### Abgleich AGSI+ gegen die anderen Quellen (01.12.2026)
+
+- **Durchschnitt 2017–2021**, selbst aus AGSI+ berechnet, gegen den Rohwert des NDR: an allen 365 Tagen höchstens **0,05 Pp** Unterschied (Mittel 0,026 Pp). Der NDR rechnet also genau so und rundet nur auf eine Stelle.
+- **Füllstand** AGSI+ gegen Bundesnetzagentur: 608 gemeinsame Tage, 576 davon identisch auf zwei Stellen, größte Abweichung **0,04 Pp**, vermutlich Nachmeldungen.
+- Die Vergleichsjahre 2017–2021 sind in AGSI+ lückenlos vorhanden.
 
 ## Zeitplan der automatischen Aktualisierung
 
-Die GitHub Action läuft täglich zweimal:
+Die GitHub Action läuft täglich zweimal (Zeiten MEZ, im Sommer eine Stunde später):
 
-- **05:15 Uhr**: nach dem NDR-Update, bringt den neuesten Tag auch am Wochenende
-- **09:45 Uhr**: nach dem Update der Bundesnetzagentur (werktags)
+- **23:15 Uhr**: nach dem zweiten AGSI-Lauf um 23:00 Uhr. Bringt den Vortag rund sechs Stunden früher als NDR und Bundesnetzagentur.
+- **05:15 Uhr**: Sicherheitslauf. Holt Nachmeldungen und nutzt bei einem AGSI-Ausfall die freien Quellen nach dem NDR-Update.
 
-Mit AGSI-Key wäre ein Lauf um **23:15 Uhr** am schnellsten: Er hätte den Vortag rund sechs Stunden früher als NDR und Bundesnetzagentur.
+Der AGSI-Key liegt als Repository-Secret `AGSI_API_KEY` auf GitHub und lokal in `.env`.
 
 ## Quellen
 
