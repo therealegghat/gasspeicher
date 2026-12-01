@@ -606,7 +606,7 @@ def print_summary(r: dict) -> None:
     print(f"  Ø {yrs}:          {fmt(k['avgFull'], 2, unit=' %')}  "
           f"→ Differenz {fmt(k['dAvgPp'], 1, True, ' Pp')}{twh} ({fmt(k['dAvgRel'], 1, True, ' %')})")
     if k["rank"] is not None:
-        print(f"  Rang am selben Tag:   {k['rank']}. niedrigster von {k['rankOf']} Jahren")
+        print(f"  Rang am selben Tag:   {k['rankOf'] - k['rank'] + 1}. von {k['rankOf']} Jahren (1 = höchster Stand)")
     sc = r.get("scenario")
     if sc:
         w = max(sc["winters"], key=lambda w: w["drawTwh"])
@@ -823,8 +823,8 @@ document.getElementById("kpis").innerHTML = `
     <div class="detail">${k.dAvgTwh != null ? de(k.dAvgTwh, 1, true, " TWh") + " · " : ""}${de(k.dAvgRel, 1, true, " %")} · Ø ${de(k.avgFull, 1, false, " %")}</div></div>` +
   (k.rank != null ? `
   <div class="kpi"><div class="label">Einordnung</div>
-    <div class="value">${k.rank}. <span style="font-size:18px;font-weight:500">von ${k.rankOf}</span></div>
-    <div class="detail">Rang vom niedrigsten Stand an diesem Tag seit ${R.history[R.history.length - 1].year}</div></div>` : "");
+    <div class="value">${k.rankOf - k.rank + 1}. <span style="font-size:18px;font-weight:500">von ${k.rankOf}</span></div>
+    <div class="detail">${k.rank === 1 ? "niedrigster" : k.rank === k.rankOf ? "höchster" : "Rang vom höchsten"} Stand an diesem Tag seit ${R.history[R.history.length - 1].year}</div></div>` : "");
 
 /* ---------- Legenden ---------- */
 const lg = (style, text) => `<span><svg width="22" height="10" aria-hidden="true">${style}</svg>${text}</span>`;
