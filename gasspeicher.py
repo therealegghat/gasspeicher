@@ -710,7 +710,7 @@ tr.hl td { font-weight: 650; }
 .scroll { overflow-x: auto; }
 #scenTable td, #scenTable th, #climTable td, #climTable th { white-space: nowrap; }
 footer { color: var(--text-muted); font-size: 12px; }
-footer a, .source a { color: inherit; }
+footer a, .source a, .sub a { color: inherit; }
 </style>
 </head>
 <body>
@@ -805,8 +805,9 @@ const lastIdx = R.cur.reduce((acc, v, i) => v != null ? i : acc, -1);
 const MONTHS = ["Jan", "Feb", "März", "Apr", "Mai", "Juni", "Juli", "Aug", "Sep", "Okt", "Nov", "Dez"];
 
 /* ---------- Kopf & Kennzahlen ---------- */
-const sourceName = isFree ? "Bundesnetzagentur und NDR (beide auf Basis AGSI+)" : "AGSI+ (Gas Infrastructure Europe)";
-document.getElementById("sub").textContent =
+const AGSI_LINK = `<a href="https://agsi.gie.eu">AGSI+</a>`;
+const sourceName = isFree ? `Bundesnetzagentur und NDR (beide auf Basis ${AGSI_LINK})` : `${AGSI_LINK} (Gas Infrastructure Europe)`;
+document.getElementById("sub").innerHTML =
   `Stand ${dDate(k.date)} · Quelle: ${sourceName}` + (R.demo ? " · DEMODATEN, keine echten Werte" : "");
 
 document.getElementById("kpis").innerHTML = `
@@ -1583,7 +1584,7 @@ document.getElementById("days").innerHTML =
 document.getElementById("footer").innerHTML =
   `Erzeugt ${new Date(R.generated).toLocaleString("de-DE")} · Daten: ` +
   (isFree ? `<a href="https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html">Bundesnetzagentur</a> (Füllstand ${Y} und ${Y - 1}), ` +
-            `<a href="https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html">NDR</a> (Durchschnitt ${yrs}); Basis jeweils AGSI+ / GIE. `
+            `<a href="https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html">NDR</a> (Durchschnitt ${yrs}); Basis jeweils <a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `
           : `<a href="https://agsi.gie.eu">AGSI+ / GIE</a>. `) +
   `Vergleich jeweils am gleichen Kalendertag; 29.02. wird wie 28.02. behandelt. Pp = Prozentpunkte.<br>` +
   (isFree
