@@ -444,6 +444,67 @@ def analyse(rows: dict[str, dict], n_years: int, fixed: tuple[int, int] | None =
         "cur": cur_series, "prev": prev_series, "stats": stats,
         "diffPrev": diff_prev, "diffAvg": diff_avg,
         "kpi": kpi, "history": history, "lastDays": last_days,
+        "scenario": winter_scenarios(valid, latest),
+    }
+
+
+def _shift(d: dt.date, year: int) -> dt.date:
+    """Gleicher Kalendertag in einem anderen Jahr (29.02. → 28.02.)."""
+    return dt.date(year, d.month, min(d.day, 28) if d.month == 2 and d.day == 29 else d.day)
+
+
+def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
+    """Was wäre, wenn ab heute so viel Gas entnommen wird wie in früheren Wintern?
+
+    Für jeden früheren Winter: Veränderung des Speicherinhalts (TWh) vom selben Kalendertag an
+    bis Ende Mai, aufaddiert auf den heutigen Inhalt. In TWh gerechnet, weil sich die
+    Speicherkapazität über die Jahre verändert hat; Prozent beziehen sich auf die heutige Kapazität.
+    """
+    cur = valid[latest.isoformat()]
+    if cur.get("gasInStorage") is None or not cur.get("workingGasVolume"):
+        return None
+    cur_twh, wgv = cur["gasInStorage"], cur["workingGasVolume"]
+    end = dt.date(latest.year + (1 if latest.month >= 6 else 0), 5, 31)
+    n = (end - latest).days
+    feb1 = dt.date(latest.year + (1 if latest.month >= 2 else 0), 2, 1)
+    i_feb1 = (feb1 - latest).days if 0 < (feb1 - latest).days <= n else None
+    first_year = min(int(k[:4]) for k in valid)
+    winters = []
+    for y in range(first_year, latest.year):
+        start = _shift(latest, y)
+        s_row = valid.get(start.isoformat())
+        if not s_row or s_row.get("gasInStorage") is None:
+            continue
+        s_twh = s_row["gasInStorage"]
+        path, low = [], None
+        for i in range(n + 1):
+            row = valid.get((start + dt.timedelta(days=i)).isoformat())
+            v = row.get("gasInStorage") if row else None
+            if v is None:
+                path.append(None)
+                continue
+            proj = cur_twh + (v - s_twh)
+            path.append(round(proj / wgv * 100, 2))
+            if low is None or v < low[1]:
+                low = (start + dt.timedelta(days=i), v)
+        if low is None or sum(p is not None for p in path) < n * 0.9:
+            continue  # Winter unvollständig
+        draw = s_twh - low[1]
+        land = cur_twh - draw
+        empty = next((i for i, p in enumerate(path) if p is not None and p <= 0), None)
+        winters.append({
+            "label": f"{y}/{str(y + 1)[2:]}",
+            "startTwh": round(s_twh, 1), "lowTwh": round(low[1], 1), "lowDate": low[0].isoformat(),
+            "drawTwh": round(draw, 1), "landTwh": round(land, 1), "landPct": round(land / wgv * 100, 1),
+            "emptyDate": (latest + dt.timedelta(days=empty)).isoformat() if empty is not None else None,
+            "feb1Pct": path[i_feb1] if i_feb1 is not None else None,
+            "path": path,
+        })
+    if not winters:
+        return None
+    return {
+        "start": latest.isoformat(), "end": end.isoformat(), "curTwh": round(cur_twh, 1), "wgv": round(wgv, 1),
+        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters,
     }
 
 
@@ -473,6 +534,13 @@ def print_summary(r: dict) -> None:
           f"→ Differenz {fmt(k['dAvgPp'], 1, True, ' Pp')}{twh} ({fmt(k['dAvgRel'], 1, True, ' %')})")
     if k["rank"] is not None:
         print(f"  Rang am selben Tag:   {k['rank']}. niedrigster von {k['rankOf']} Jahren")
+    sc = r.get("scenario")
+    if sc:
+        w = max(sc["winters"], key=lambda w: w["drawTwh"])
+        leer = (f", leer ab {dt.date.fromisoformat(w['emptyDate']).strftime('%d.%m.%Y')}"
+                if w["emptyDate"] else "")
+        print(f"  Höchste Entnahme ab {d[:6]}: {fmt(w['drawTwh'], 1, unit=' TWh')} im Winter {w['label']}"
+              f" → wir lägen im Tief bei {fmt(w['landTwh'], 1, unit=' TWh')} ({fmt(w['landPct'], 1, unit=' %')}){leer}")
     print()
 
 
@@ -560,6 +628,11 @@ tr.current td { font-weight: 650; }
 .seg button:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
 .ctl-label { font-size: 12px; color: var(--text-muted); margin-right: 2px; }
 .tip .big { font-size: 17px; font-weight: 700; }
+.lead { font-size: 16px; margin: 4px 0 8px; }
+.lead b { font-variant-numeric: tabular-nums; }
+tr.hl td { font-weight: 650; }
+.scroll { overflow-x: auto; }
+#scenTable td, #scenTable th { white-space: nowrap; }
 footer { color: var(--text-muted); font-size: 12px; }
 footer a, .source a { color: inherit; }
 </style>
@@ -591,6 +664,17 @@ footer a, .source a { color: inherit; }
     <div class="legend" id="legend1"></div>
     <div class="chart" id="main"></div>
     <div class="source" id="source1"></div>
+  </section>
+
+  <section class="card" id="scenCard" hidden>
+    <h2>Wie weit reicht das Gas?</h2>
+    <p class="lead" id="scenLead"></p>
+    <p class="note">Szenario, keine Prognose: Jede Linie zeigt, wie sich der heutige Speicherinhalt entwickeln würde, wenn ab heute
+      genauso viel Gas entnommen (und eingespeichert) würde wie im jeweiligen Winter ab demselben Kalendertag. Gerechnet in TWh,
+      Prozent bezogen auf die heutige Kapazität. Unter 0 % heißt: Diese Menge müsste aus Importen oder durch Einsparungen kommen.</p>
+    <div class="legend" id="legendScen"></div>
+    <div class="chart" id="scen"></div>
+    <table id="scenTable" style="margin-top:14px"></table>
   </section>
 
   <section class="card">
@@ -1150,7 +1234,127 @@ function drawGap() {
   ]);
 }
 
-function drawAll() { drawMain(); drawGap(); }
+
+/* ---------- Szenario: Wie weit reicht das Gas? ---------- */
+const S = R.scenario;
+const dLong = iso => new Date(iso + "T00:00:00").toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit", year: "numeric"});
+const dShort = iso => new Date(iso + "T00:00:00").toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"});
+if (S) {
+  document.getElementById("scenCard").hidden = false;
+  const worst = S.winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a);
+  const nEmpty = S.winters.filter(w => w.emptyDate).length;
+  document.getElementById("scenLead").innerHTML =
+    `Die bisher höchste Entnahme ab dem ${dShort(S.start)} gab es im Winter <b>${worst.label}</b>: <b>${de(worst.drawTwh, 1, false, " TWh")}</b>. ` +
+    `Ginge heute genauso viel aus den Speichern, lägen wir im Tief bei <b class="${cls(worst.landTwh)}">${de(worst.landPct, 1, false, " %")}</b> ` +
+    `(${de(worst.landTwh, 1, false, " TWh")})` + (worst.emptyDate ? ` – rechnerisch wären die Speicher am <b>${dLong(worst.emptyDate)}</b> leer.` : ".") +
+    ` In ${nEmpty} von ${S.winters.length} Wintern würde das heutige Gas nicht reichen.`;
+  document.getElementById("legendScen").innerHTML =
+    lg(`<circle cx="11" cy="5" r="4" fill="var(--cur)"/>`, `heute ${de(k.full, 1, false, " %")}`) +
+    lg(lgLine("--gap", 2.5), `höchste Entnahme (${worst.label})`) +
+    lg(`<line x1="1" y1="5" x2="21" y2="5" stroke="var(--text-muted)" stroke-width="1.5" opacity=".55"/>`, "andere Winter") +
+    (S.feb1 ? lg(`<circle cx="11" cy="5" r="3.5" fill="none" stroke="var(--text-secondary)" stroke-width="1.5"/>`, "Vorgabe 1. Februar: 30 %") : "");
+
+  const rows = [...S.winters].sort((a, b) => b.drawTwh - a.drawTwh);
+  document.getElementById("scenTable").outerHTML = `<div class="scroll"><table id="scenTable" style="margin-top:14px">` +
+    `<tr><th>Winter</th><th>Entnahme ab ${dShort(S.start)}</th><th>Tiefpunkt damals</th><th>wir im Tief</th>` +
+    (S.feb1 ? `<th>am 01.02.</th>` : "") + `<th>leer ab</th></tr>` +
+    rows.map(w => `<tr class="${w === worst ? "hl" : ""}"><td>${w.label}</td><td>${de(w.drawTwh, 1, false, " TWh")}</td>` +
+      `<td>${dShort(w.lowDate)}${w.lowDate.slice(2, 4)}</td>` +
+      `<td class="${w.landTwh < 0 ? "neg" : ""}">${de(w.landPct, 1, false, " %")} <span class="muted" style="color:var(--text-secondary)">(${de(w.landTwh, 0, false, " TWh")})</span></td>` +
+      (S.feb1 ? `<td class="${w.feb1Pct != null && w.feb1Pct < 30 ? "neg" : ""}">${de(w.feb1Pct, 1, false, " %")}</td>` : "") +
+      `<td>${w.emptyDate ? dLong(w.emptyDate) : "–"}</td></tr>`).join("") + `</table></div>`;
+}
+
+function drawScen() {
+  if (!S) return;
+  const el = document.getElementById("scen");
+  el.innerHTML = "";
+  const W = el.clientWidth, narrow = W < 600, H = narrow ? 320 : 400;
+  const m = {top: 14, right: narrow ? 70 : 96, bottom: 28, left: 38};
+  const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
+    .attr("aria-label", "Szenarien für den Speicherfüllstand bis Ende Mai, wenn so viel entnommen wird wie in früheren Wintern");
+  const t0 = new Date(S.start + "T00:00:00"), t1 = new Date(S.end + "T00:00:00");
+  const n = S.winters[0].path.length;
+  const sd = d3.range(n).map(i => d3.timeDay.offset(t0, i));
+  const x = d3.scaleTime().domain([t0, t1]).range([m.left, W - m.right]);
+  const all = S.winters.flatMap(w => w.path).filter(v => v != null);
+  const y = d3.scaleLinear().domain([Math.min(-5, d3.min(all) - 9), Math.max(k.full + 5, d3.max(all))]).nice().range([H - m.bottom, m.top]);
+  const worst = S.winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a);
+
+  // Bereich unter 0 = fehlendes Gas
+  svg.append("rect").attr("x", m.left).attr("width", x.range()[1] - m.left).attr("y", y(0)).attr("height", y.range()[0] - y(0))
+    .attr("fill", css("--gap-fill"));
+  const g = svg.append("g").attr("class", "axis");
+  y.ticks(narrow ? 5 : 7).forEach(v => {
+    if (v !== 0) g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", css("--grid"));
+    g.append("text").attr("x", m.left - 8).attr("y", y(v) + 4).attr("text-anchor", "end").text(v === 0 ? "0 %" : v);
+  });
+  g.append("line").attr("x1", m.left).attr("x2", x.range()[1]).attr("y1", H - m.bottom).attr("y2", H - m.bottom).attr("stroke", css("--axis"));
+  d3.timeMonth.range(d3.timeMonth.ceil(t0), t1, narrow ? 2 : 1).forEach(t => {
+    g.append("line").attr("x1", x(t)).attr("x2", x(t)).attr("y1", H - m.bottom).attr("y2", H - m.bottom + 5).attr("stroke", css("--axis"));
+    g.append("text").attr("x", x(t)).attr("y", H - m.bottom + 19).attr("text-anchor", "middle")
+      .text(MONTHS[t.getMonth()] + (t.getMonth() === 0 ? ` '${String(t.getFullYear()).slice(2)}` : ""));
+  });
+  svg.append("line").attr("x1", m.left).attr("x2", x.range()[1]).attr("y1", y(0)).attr("y2", y(0))
+    .attr("stroke", css("--text-secondary")).attr("stroke-width", 1.5);
+  svg.append("text").attr("x", m.left + 6).attr("y", y(0) + 16).attr("font-size", 12).attr("fill", css("--text-secondary"))
+    .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4).attr("stroke-opacity", .85)
+    .text("Speicher leer – darunter fehlt Gas");
+
+  const line = d3.line().defined(v => v != null).x((v, i) => x(sd[i])).y(v => y(v)).curve(d3.curveMonotoneX);
+  S.winters.filter(w => w !== worst).forEach(w => svg.append("path").attr("fill", "none")
+    .attr("stroke", css("--text-muted")).attr("stroke-opacity", .55).attr("stroke-width", 1.5).attr("d", line(w.path)));
+  svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-width", 2.8).attr("d", line(worst.path));
+
+  // Vorgabe 1. Februar
+  if (S.feb1) {
+    const fx = x(new Date(S.feb1 + "T00:00:00"));
+    svg.append("line").attr("x1", fx).attr("x2", fx).attr("y1", m.top).attr("y2", H - m.bottom)
+      .attr("stroke", css("--text-muted")).attr("stroke-dasharray", "3 3");
+    svg.append("circle").attr("cx", fx).attr("cy", y(30)).attr("r", 4.5).attr("fill", css("--card"))
+      .attr("stroke", css("--text-secondary")).attr("stroke-width", 1.8);
+    svg.append("text").attr("x", fx + 8).attr("y", y(30) - 8).attr("font-size", 12).attr("fill", css("--text-secondary"))
+      .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4).text("Vorgabe 1.2.: 30 %");
+  }
+  // Start
+  svg.append("circle").attr("cx", x(t0)).attr("cy", y(k.full)).attr("r", 5.5).attr("fill", css("--cur"))
+    .attr("stroke", css("--card")).attr("stroke-width", 2);
+  svg.append("text").attr("x", x(t0) + 9).attr("y", y(k.full) - 9).attr("font-size", narrow ? 13 : 14).attr("font-weight", 650)
+    .attr("fill", css("--cur")).text(`heute ${de(k.full, 1, false, " %")}`);
+  // Tiefpunkt der höchsten Entnahme beschriften
+  const li = worst.path.reduce((a, v, i) => v != null && (a < 0 || v < worst.path[a]) ? i : a, -1);
+  if (li >= 0) {
+    svg.append("circle").attr("cx", x(sd[li])).attr("cy", y(worst.path[li])).attr("r", 4).attr("fill", css("--gap"));
+    const lt = svg.append("text").attr("x", x(sd[li])).attr("y", y(worst.path[li]) + 20).attr("text-anchor", "middle")
+      .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4);
+    lt.append("tspan").attr("font-size", narrow ? 13 : 15).attr("font-weight", 700).attr("fill", css("--gap"))
+      .text(`${de(worst.landPct, 1, false, " %")} wie ${worst.label}`);
+  }
+  // Endwerte rechts: nur die höchste Entnahme und Spannweite
+  const ends = S.winters.map(w => w.path[n - 1]).filter(v => v != null);
+  svg.append("text").attr("x", x.range()[1] + 8).attr("y", y(worst.path[n - 1] ?? 0) + 4).attr("font-size", 12)
+    .attr("fill", css("--gap")).attr("font-weight", 650).text(worst.label);
+
+  // Hover
+  const tip = d3.select(el).append("div").attr("class", "tip");
+  const rule = svg.append("line").attr("y1", m.top).attr("y2", H - m.bottom).attr("stroke", css("--text-muted")).style("display", "none");
+  svg.append("rect").attr("x", m.left).attr("y", m.top).attr("width", x.range()[1] - m.left).attr("height", H - m.top - m.bottom)
+    .attr("fill", "transparent")
+    .on("pointermove", ev => {
+      const [px] = d3.pointer(ev);
+      const i = Math.max(0, Math.min(n - 1, d3.bisector(d => d).center(sd, x.invert(px))));
+      const list = S.winters.map(w => ({w, v: w.path[i]})).filter(o => o.v != null).sort((a, b) => a.v - b.v);
+      rule.style("display", null).attr("x1", x(sd[i])).attr("x2", x(sd[i]));
+      tip.style("display", "block").html(`<div class="muted">${sd[i].toLocaleDateString("de-DE")} – wenn es läuft wie …</div>` +
+        list.map(o => `<div class="row"${o.w === worst ? ' style="font-weight:650"' : ""}>${o.w.label}: ` +
+          `<span class="${o.v < 0 ? "neg" : ""}">${de(o.v, 1, false, " %")}</span></div>`).join(""));
+      const tw = tip.node().offsetWidth;
+      tip.style("left", (x(sd[i]) + 14 + tw > W ? x(sd[i]) - tw - 14 : x(sd[i]) + 14) + "px").style("top", m.top + "px");
+    })
+    .on("pointerleave", () => { rule.style("display", "none"); tip.style("display", "none"); });
+}
+
+function drawAll() { drawMain(); drawScen(); drawGap(); }
 drawAll();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);

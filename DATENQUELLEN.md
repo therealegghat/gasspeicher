@@ -42,6 +42,12 @@ Wie der NDR vergleicht das Skript standardmäßig mit dem **festen** Zeitraum 20
 - **Füllstand** AGSI+ gegen Bundesnetzagentur: 608 gemeinsame Tage, 576 davon identisch auf zwei Stellen, größte Abweichung **0,04 Pp**, vermutlich Nachmeldungen.
 - Die Vergleichsjahre 2017–2021 sind in AGSI+ lückenlos vorhanden.
 
+## Szenario „Wie weit reicht das Gas?“ (nur mit AGSI+)
+
+Für jeden früheren Winter seit 2015/16 nimmt das Skript die Veränderung des Speicherinhalts in **TWh** vom selben Kalendertag an bis Ende Mai und überträgt sie auf den heutigen Inhalt. Es rechnet in TWh, weil sich die Speicherkapazität über die Jahre verändert hat. Prozentwerte beziehen sich auf die heutige Kapazität.
+
+Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Einspeicherung), nicht der gesamte Gasverbrauch in Deutschland. Der größte Teil des Verbrauchs wird laufend über Importe gedeckt. Die Entnahme hängt außerdem vom Wetter, von Importen und Preisen und vom Füllstand selbst ab: Volle Speicher geben mehr ab. Das Szenario ist deshalb keine Prognose, sondern eine Einordnung.
+
 ## Zeitplan der automatischen Aktualisierung
 
 Die GitHub Action läuft täglich zweimal (Zeiten MEZ, im Sommer eine Stunde später):
