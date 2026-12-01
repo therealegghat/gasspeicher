@@ -54,6 +54,7 @@ Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Ein
 - **Zugang:** frei, ohne Key, zwölf Textdateien (eine je Kalendermonat), Zeitreihe ab 1881.
 - **Aktualität:** monatlich, der Vormonat kommt Anfang des Folgemonats dazu.
 - **Verwendung:** Ø-Temperatur Oktober–März je Winter, verglichen mit der Ausspeicherung aus AGSI+ (Abschnitt „Wetter und Ausspeicherung“ im Bericht). Normalwert: Mittel 1991–2020.
+- **Laufender Winter:** Sobald Oktober und November beim DWD vorliegen, erscheint er in der Tabelle als vorläufige Zeile (kursiv, mit *): Temperatur und Normabweichung nur über die vorhandenen Monate, Ein- und Ausspeicherung bis zum neuesten Gastag. Im Diagramm erscheint er erst, wenn der Winter vollständig ist (ab April).
 - **Einschränkung:** Ein Monatsmittel ist ein grobes Maß; kalte Einzelwochen, Wind und Gaskraftwerke bei Dunkelflaute bildet es nicht ab.
 
 ## Zeitplan der automatischen Aktualisierung

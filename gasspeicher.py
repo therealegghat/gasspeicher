@@ -272,6 +272,7 @@ def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float])
     norm = {m: sum(temps[(y, m)] for y in range(1991, 2021)) / 30 for m in range(1, 13)}
     first = min(int(k[:4]) for k in valid)
     out = []
+    current = None
     for y in range(first, max(int(k[:4]) for k in valid) + 1):
         months = [(y, 10), (y, 11), (y, 12), (y + 1, 1), (y + 1, 2), (y + 1, 3)]
         start, end = dt.date(y, 10, 1), dt.date(y + 1, 3, 31)
@@ -280,6 +281,23 @@ def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float])
         have_t = [m for m in months if m in temps]
         complete = len(have_t) == 6 and len(days) >= 175
         if not complete:
+            # laufender Winter: vorläufig, sobald Oktober und November beim DWD vorliegen
+            n_t = next((i for i, m in enumerate(months) if m not in temps), 6)
+            if n_t >= 2 and days and (y + 1, 4) not in temps:
+                part = months[:n_t]
+                t = sum(temps[m] for m in part) / n_t
+                n = sum(norm[m[1]] for m in part) / n_t
+                inj = sum(d["injection"] for d in days) / 1000
+                wd = sum(d["withdrawal"] for d in days) / 1000
+                MON = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+                current = {
+                    "label": f"{y}/{str(y + 1)[2:]}", "year": y,
+                    "temp": round(t, 2), "dev": round(t - n, 2),
+                    "injTwh": round(inj, 1), "wdTwh": round(wd, 1), "netTwh": round(inj - wd, 1),
+                    "startTwh": round(days[0]["gasInStorage"], 1) if days[0].get("gasInStorage") is not None else None,
+                    "tempMonths": f"Okt–{MON[part[-1][1] - 1]}", "tempBis": f"{part[-1][1]:02d}/{part[-1][0]}",
+                    "gasBis": max(k for k in valid if str(start) <= k <= str(end)),
+                }
             continue
         t = sum(temps[m] for m in months) / 6
         n = sum(norm[m[1]] for m in months) / 6
@@ -296,7 +314,7 @@ def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float])
     if not out:
         return None
     last = max(temps)
-    return {"winters": out, "norm": round(sum(norm[m] for m in (10, 11, 12, 1, 2, 3)) / 6, 2),
+    return {"winters": out, "current": current, "norm": round(sum(norm[m] for m in (10, 11, 12, 1, 2, 3)) / 6, 2),
             "dwdBis": f"{last[1]:02d}/{last[0]}"}
 
 
@@ -707,6 +725,7 @@ tr.current td { font-weight: 650; }
 .lead { font-size: 16px; margin: 4px 0 8px; }
 .lead b { font-variant-numeric: tabular-nums; }
 tr.hl td { font-weight: 650; }
+tr.prov td { color: var(--text-secondary); font-style: italic; }
 .scroll { overflow-x: auto; }
 #scenTable td, #scenTable th, #climTable td, #climTable th { white-space: nowrap; }
 footer { color: var(--text-muted); font-size: 12px; }
@@ -760,6 +779,7 @@ footer a, .source a, .sub a { color: inherit; }
     <div class="legend" id="legendClim"></div>
     <div class="chart" id="clim"></div>
     <div class="scroll"><table id="climTable" style="margin-top:14px"></table></div>
+    <p class="note" id="climProv" style="margin-top:8px" hidden></p>
   </section>
 
   <section class="card">
@@ -1475,9 +1495,20 @@ if (C) {
     lg(`<line x1="1" y1="5" x2="21" y2="5" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 3"/>`, "Trend je Zeitraum");
   document.getElementById("climTable").innerHTML =
     `<tr><th>Winter</th><th>Ø Temp. Okt–Mär</th><th>zur Norm</th><th>Einspeich.</th><th>Ausspeich.</th><th>Saldo</th><th>Start</th></tr>` +
+    (C.current ? (w => `<tr class="prov"><td>${w.label}*</td><td>${de(w.temp, 1, false, " °C")}*</td>` +
+      `<td>${de(w.dev, 1, true, " °C")}*</td><td>${de(w.injTwh, 0, false, " TWh")}</td><td>${de(w.wdTwh, 0, false, " TWh")}</td>` +
+      `<td>${de(w.netTwh, 0, true, " TWh")}</td><td>${de(w.startTwh, 0, false, " TWh")}</td></tr>`)(C.current) : "") +
     [...C.winters].reverse().map(w => `<tr><td>${w.label}</td><td>${de(w.temp, 1, false, " °C")}</td>` +
       `<td>${de(w.dev, 1, true, " °C")}</td><td>${de(w.injTwh, 0, false, " TWh")}</td><td>${de(w.wdTwh, 0, false, " TWh")}</td>` +
       `<td>${de(w.netTwh, 0, true, " TWh")}</td><td>${de(w.startTwh, 0, false, " TWh")}</td></tr>`).join("");
+}
+
+if (C && C.current) {
+  const w = C.current, pv = document.getElementById("climProv");
+  pv.hidden = false;
+  pv.textContent = `* Winter ${w.label} vorläufig: Temperatur nur ${w.tempMonths} (neuester DWD-Monat ${w.tempBis}), ` +
+    `Abweichung zur Norm derselben Monate; Ein- und Ausspeicherung bis Gastag ${dDate(w.gasBis)}. ` +
+    `Noch nicht im Diagramm, weil ein halber Winter nicht mit ganzen vergleichbar ist.`;
 }
 
 function drawClim() {
