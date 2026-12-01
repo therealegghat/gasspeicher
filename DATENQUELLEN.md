@@ -48,6 +48,14 @@ Für jeden früheren Winter seit 2015/16 nimmt das Skript die Veränderung des S
 
 Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Einspeicherung), nicht der gesamte Gasverbrauch in Deutschland. Der größte Teil des Verbrauchs wird laufend über Importe gedeckt. Die Entnahme hängt außerdem vom Wetter, von Importen und Preisen und vom Füllstand selbst ab: Volle Speicher geben mehr ab. Das Szenario ist deshalb keine Prognose, sondern eine Einordnung.
 
+## Wetterdaten: Deutscher Wetterdienst
+
+- **Quelle:** DWD Climate Data Center, Gebietsmittel der Lufttemperatur für Deutschland, monatlich: https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/air_temperature_mean/
+- **Zugang:** frei, ohne Key, zwölf Textdateien (eine je Kalendermonat), Zeitreihe ab 1881.
+- **Aktualität:** monatlich, der Vormonat kommt Anfang des Folgemonats dazu.
+- **Verwendung:** Ø-Temperatur Oktober–März je Winter, verglichen mit der Ausspeicherung aus AGSI+ (Abschnitt „Wetter und Ausspeicherung“ im Bericht). Normalwert: Mittel 1991–2020.
+- **Einschränkung:** Ein Monatsmittel ist ein grobes Maß; kalte Einzelwochen, Wind und Gaskraftwerke bei Dunkelflaute bildet es nicht ab.
+
 ## Zeitplan der automatischen Aktualisierung
 
 Die GitHub Action läuft täglich zweimal (Zeiten MEZ, im Sommer eine Stunde später):
@@ -64,5 +72,6 @@ Der AGSI-Key liegt als Repository-Secret `AGSI_API_KEY` auf GitHub und lokal in 
 - Bundesnetzagentur, Speicherfüllstände: https://www.bundesnetzagentur.de/DE/Gasversorgung/aktuelle_gasversorgung/_svg/Gasspeicher_Fuellstand/Speicherfuellstand.html
 - NDR, Gasspeicher in Deutschland: https://www.ndr.de/nachrichten/info/Gasspeicher-in-Deutschland-So-steht-es-um-die-Fuellstaende,gasspeicher120.html
 - Datawrapper-Grafik des NDR: https://datawrapper.dwcdn.net/QURq1/
+- Deutscher Wetterdienst, Gebietsmittel: https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/air_temperature_mean/
 
 Die Uhrzeiten von NDR (Zeitstempel der Versionen 69–72) und Bundesnetzagentur („Letzte Aktualisierung 01.12.2026, 08:56“) sind Beobachtungen, keine zugesicherten Zeiten.

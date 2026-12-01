@@ -55,6 +55,9 @@ HTML_FILE = BASE_DIR / "gasspeicher_bericht.html"
 NDR_CSV_FILE = BASE_DIR / "gasspeicher_ndr.csv"
 NDR_CHART = "QURq1"  # Datawrapper-Grafik "So voll sind die deutschen Gasspeicher" auf ndr.de
 BNETZA_CSV_FILE = BASE_DIR / "gasspeicher_bnetza.csv"
+DWD_CSV_FILE = BASE_DIR / "gasspeicher_dwd.csv"
+DWD_URL = ("https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/"
+           "air_temperature_mean/regional_averages_tm_{m:02d}.txt")
 BNETZA_CSV_URL = ("https://www.bundesnetzagentur.de/SiteGlobals/Functions/SVG/_functions/"
                   "csv_export.html?view=renderCSV&id=870304")  # Grafik "Speicherfüllstand"
 DEFAULT_SINCE = dt.date(2015, 1, 1)
@@ -225,6 +228,76 @@ def fetch_ndr() -> tuple[list[dict], list[int]]:
     rows = [{"date": r[0], "full": _num(r[1]), "avg": _num(r[2]),
              "avgSmooth": _num(r[3]) if len(r) > 3 else None} for r in reader if r and r[0]]
     return rows, ref_years
+
+
+def fetch_dwd(fetch: bool = True) -> dict[tuple[int, int], float]:
+    """Monatsmittel der Lufttemperatur für Deutschland (DWD, Gebietsmittel, frei verfügbar).
+
+    Gibt {(Jahr, Monat): °C} zurück. Bei Netzproblemen wird der Zwischenspeicher genutzt.
+    """
+    temps: dict[tuple[int, int], float] = {}
+    if fetch:
+        try:
+            print("Lade Monatstemperaturen des DWD …")
+            for m in range(1, 13):
+                raw = urllib.request.urlopen(urllib.request.Request(
+                    DWD_URL.format(m=m), headers={"User-Agent": "Mozilla/5.0 (gasspeicher-crawler/1.0)"}),
+                    timeout=60).read().decode("latin-1")
+                lines = [l for l in raw.splitlines() if ";" in l]
+                hdr = [h.strip() for h in lines[0].split(";")]
+                ci = hdr.index("Deutschland")
+                for l in lines[1:]:
+                    parts = l.split(";")
+                    if len(parts) > ci and parts[ci].strip():
+                        temps[(int(parts[0]), int(parts[1]))] = float(parts[ci])
+            with DWD_CSV_FILE.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["jahr", "monat", "temperatur_de"])
+                for (y, m), t in sorted(temps.items()):
+                    w.writerow([y, m, t])
+            return temps
+        except Exception as e:  # noqa: BLE001
+            print(f"  DWD nicht erreichbar ({e}) – nutze Zwischenspeicher.", file=sys.stderr)
+    if DWD_CSV_FILE.exists():
+        with DWD_CSV_FILE.open(encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                temps[(int(r["jahr"]), int(r["monat"]))] = float(r["temperatur_de"])
+    return temps
+
+
+def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float]) -> dict | None:
+    """Je Winter (Oktober–März): Ø-Temperatur (DWD) und Ein-/Ausspeicherung (AGSI+, TWh)."""
+    if not temps:
+        return None
+    norm = {m: sum(temps[(y, m)] for y in range(1991, 2021)) / 30 for m in range(1, 13)}
+    first = min(int(k[:4]) for k in valid)
+    out = []
+    for y in range(first, max(int(k[:4]) for k in valid) + 1):
+        months = [(y, 10), (y, 11), (y, 12), (y + 1, 1), (y + 1, 2), (y + 1, 3)]
+        start, end = dt.date(y, 10, 1), dt.date(y + 1, 3, 31)
+        days = [valid.get((start + dt.timedelta(days=i)).isoformat()) for i in range((end - start).days + 1)]
+        days = [d for d in days if d and d.get("withdrawal") is not None and d.get("injection") is not None]
+        have_t = [m for m in months if m in temps]
+        complete = len(have_t) == 6 and len(days) >= 175
+        if not complete:
+            continue
+        t = sum(temps[m] for m in months) / 6
+        n = sum(norm[m[1]] for m in months) / 6
+        inj = sum(d["injection"] for d in days) / 1000
+        wd = sum(d["withdrawal"] for d in days) / 1000
+        out.append({
+            "label": f"{y}/{str(y + 1)[2:]}", "year": y,
+            "temp": round(t, 2), "dev": round(t - n, 2),
+            "injTwh": round(inj, 1), "wdTwh": round(wd, 1), "netTwh": round(inj - wd, 1),
+            "startTwh": round(days[0]["gasInStorage"], 1) if days[0].get("gasInStorage") is not None else None,
+            # russisches Pipelinegas floss bis Sommer 2022 → Winter bis 2021/22 = „vorher“
+            "era": "vor" if y <= 2021 else "nach",
+        })
+    if not out:
+        return None
+    last = max(temps)
+    return {"winters": out, "norm": round(sum(norm[m] for m in (10, 11, 12, 1, 2, 3)) / 6, 2),
+            "dwdBis": f"{last[1]:02d}/{last[0]}"}
 
 
 def fetch_bnetza() -> dict[str, float]:
@@ -563,6 +636,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   --cur: #2a78d6; --prev: #c98500; --avg: #52514e; --band: rgba(82,81,78,.10);
   --gap: #d03b34; --gap-fill: rgba(208,59,52,.13);
   --neg: #c4372f; --pos: #1f7a3a;
+  --era1: #7650c8; --era2: #00937a;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -573,6 +647,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     --cur: #3987e5; --prev: #eda100; --avg: #c3c2b7; --band: rgba(195,194,183,.10);
     --gap: #ef7a72; --gap-fill: rgba(239,122,114,.16);
     --neg: #ef7a72; --pos: #5fc27a;
+    --era1: #9378e6; --era2: #25a898;
   }
 }
 :root[data-theme="dark"] {
@@ -583,6 +658,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   --cur: #3987e5; --prev: #eda100; --avg: #c3c2b7; --band: rgba(195,194,183,.10);
   --gap: #ef7a72; --gap-fill: rgba(239,122,114,.16);
   --neg: #ef7a72; --pos: #5fc27a;
+  --era1: #9378e6; --era2: #25a898;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--surface); color: var(--text-primary);
@@ -632,7 +708,7 @@ tr.current td { font-weight: 650; }
 .lead b { font-variant-numeric: tabular-nums; }
 tr.hl td { font-weight: 650; }
 .scroll { overflow-x: auto; }
-#scenTable td, #scenTable th { white-space: nowrap; }
+#scenTable td, #scenTable th, #climTable td, #climTable th { white-space: nowrap; }
 footer { color: var(--text-muted); font-size: 12px; }
 footer a, .source a { color: inherit; }
 </style>
@@ -675,6 +751,15 @@ footer a, .source a { color: inherit; }
     <div class="legend" id="legendScen"></div>
     <div class="chart" id="scen"></div>
     <table id="scenTable" style="margin-top:14px"></table>
+  </section>
+
+  <section class="card" id="climCard" hidden>
+    <h2>Wetter und Ausspeicherung</h2>
+    <p class="lead" id="climLead"></p>
+    <p class="note" id="climNote"></p>
+    <div class="legend" id="legendClim"></div>
+    <div class="chart" id="clim"></div>
+    <div class="scroll"><table id="climTable" style="margin-top:14px"></table></div>
   </section>
 
   <section class="card">
@@ -1354,7 +1439,128 @@ function drawScen() {
     .on("pointerleave", () => { rule.style("display", "none"); tip.style("display", "none"); });
 }
 
-function drawAll() { drawMain(); drawScen(); drawGap(); }
+/* ---------- Wetter und Ausspeicherung ---------- */
+const C = R.climate;
+const fitLine = pts => {
+  if (pts.length < 2) return null;
+  const mx = d3.mean(pts, p => p.temp), my = d3.mean(pts, p => p.wdTwh);
+  const sxx = d3.sum(pts, p => (p.temp - mx) ** 2);
+  if (!sxx) return null;
+  const b = d3.sum(pts, p => (p.temp - mx) * (p.wdTwh - my)) / sxx;
+  return {a: my - b * mx, b};
+};
+if (C) {
+  document.getElementById("climCard").hidden = false;
+  const pre = C.winters.filter(w => w.era === "vor"), post = C.winters.filter(w => w.era === "nach");
+  const fPre = fitLine(pre);
+  const xs = C.winters.map(w => w.temp), ys = C.winters.map(w => w.wdTwh);
+  const mx = d3.mean(xs), my = d3.mean(ys);
+  const r = d3.sum(C.winters, w => (w.temp - mx) * (w.wdTwh - my)) /
+    Math.sqrt(d3.sum(xs, x => (x - mx) ** 2) * d3.sum(ys, y => (y - my) ** 2));
+  const extra = fPre ? post.map(w => w.wdTwh - (fPre.a + fPre.b * w.temp)) : [];
+  document.getElementById("climLead").innerHTML =
+    (fPre ? `Bis 2021/22 galt grob: <b>jedes Grad kälter ≈ ${de(-fPre.b, 0, false, " TWh")}</b> mehr Ausspeicherung. ` : "") +
+    (extra.length ? `Seit 2022/23 lag die Entnahme im Mittel <b>${de(d3.mean(extra), 0, true, " TWh")}</b> über dem, was die Temperatur nach dem alten Muster erwarten ließe.` : "");
+  document.getElementById("climNote").textContent =
+    `Jeder Punkt ist ein Winter (Oktober–März): Ø-Temperatur in Deutschland (DWD, Gebietsmittel; Normalwert 1991–2020: ${de(C.norm, 1, false, " °C")}) ` +
+    `gegen die Ausspeicherung aus den deutschen Speichern (AGSI+, ohne gleichzeitige Einspeicherung). Korrelation r = ${de(r, 2)}. ` +
+    `Bis Sommer 2022 floss russisches Pipelinegas, danach vor allem Norwegen und LNG. Wenige Winter – eine Tendenz, kein Beweis.`;
+  const shape = era => era === "vor"
+    ? `<circle cx="11" cy="5" r="4.5" fill="var(--era1)"/>`
+    : `<rect x="6.5" y="0.5" width="9" height="9" rx="1.5" fill="var(--era2)"/>`;
+  document.getElementById("legendClim").innerHTML =
+    lg(shape("vor"), "Winter bis 2021/22 (mit russischem Pipelinegas)") +
+    lg(shape("nach"), "Winter ab 2022/23 (Norwegen, LNG)") +
+    lg(`<line x1="1" y1="5" x2="21" y2="5" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 3"/>`, "Trend je Zeitraum");
+  document.getElementById("climTable").innerHTML =
+    `<tr><th>Winter</th><th>Ø Temp. Okt–Mär</th><th>zur Norm</th><th>Einspeich.</th><th>Ausspeich.</th><th>Saldo</th><th>Start</th></tr>` +
+    [...C.winters].reverse().map(w => `<tr><td>${w.label}</td><td>${de(w.temp, 1, false, " °C")}</td>` +
+      `<td>${de(w.dev, 1, true, " °C")}</td><td>${de(w.injTwh, 0, false, " TWh")}</td><td>${de(w.wdTwh, 0, false, " TWh")}</td>` +
+      `<td>${de(w.netTwh, 0, true, " TWh")}</td><td>${de(w.startTwh, 0, false, " TWh")}</td></tr>`).join("");
+}
+
+function drawClim() {
+  if (!C) return;
+  const el = document.getElementById("clim");
+  el.innerHTML = "";
+  const W = el.clientWidth, narrow = W < 600, H = narrow ? 320 : 380;
+  const m = {top: 16, right: 24, bottom: 44, left: 52};
+  const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
+    .attr("aria-label", "Streudiagramm: Wintertemperatur gegen Ausspeicherung, vor und nach 2022");
+  const xe = d3.extent(C.winters, w => w.temp), ye = d3.extent(C.winters, w => w.wdTwh);
+  const x = d3.scaleLinear().domain([xe[0] - 0.4, xe[1] + 0.4]).nice().range([m.left, W - m.right]);
+  const y = d3.scaleLinear().domain([Math.max(0, ye[0] - 30), ye[1] + 20]).nice().range([H - m.bottom, m.top]);
+  const g = svg.append("g").attr("class", "axis");
+  y.ticks(5).forEach(v => {
+    g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", css("--grid"));
+    g.append("text").attr("x", m.left - 8).attr("y", y(v) + 4).attr("text-anchor", "end").text(v);
+  });
+  x.ticks(narrow ? 5 : 8).forEach(v => {
+    g.append("line").attr("x1", x(v)).attr("x2", x(v)).attr("y1", H - m.bottom).attr("y2", H - m.bottom + 5).attr("stroke", css("--axis"));
+    g.append("text").attr("x", x(v)).attr("y", H - m.bottom + 19).attr("text-anchor", "middle").text(de(v, 1));
+  });
+  g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", H - m.bottom).attr("y2", H - m.bottom).attr("stroke", css("--axis"));
+  g.append("text").attr("x", W - m.right).attr("y", H - 6).attr("text-anchor", "end").text("Ø Temperatur Oktober–März (°C) → wärmer");
+  g.append("text").attr("transform", `translate(14,${(m.top + H - m.bottom) / 2}) rotate(-90)`).attr("text-anchor", "middle")
+    .text("Ausspeicherung (TWh)");
+  // Normalwert
+  if (C.norm >= x.domain()[0] && C.norm <= x.domain()[1]) {
+    svg.append("line").attr("x1", x(C.norm)).attr("x2", x(C.norm)).attr("y1", m.top).attr("y2", H - m.bottom)
+      .attr("stroke", css("--text-muted")).attr("stroke-dasharray", "2 3");
+    svg.append("text").attr("x", x(C.norm) + 4).attr("y", m.top + 10).attr("font-size", 11).attr("fill", css("--text-secondary"))
+      .text("Normalwert");
+  }
+  // Trendlinien
+  [["vor", "--era1"], ["nach", "--era2"]].forEach(([era, col]) => {
+    const pts = C.winters.filter(w => w.era === era), f = fitLine(pts);
+    if (!f) return;
+    const [x0, x1] = d3.extent(pts, w => w.temp);
+    svg.append("line").attr("x1", x(x0 - .15)).attr("x2", x(x1 + .15))
+      .attr("y1", y(f.a + f.b * (x0 - .15))).attr("y2", y(f.a + f.b * (x1 + .15)))
+      .attr("stroke", css(col)).attr("stroke-width", 1.8).attr("stroke-dasharray", "5 4").attr("opacity", .8);
+  });
+  // Punkte + Beschriftung
+  const tip = d3.select(el).append("div").attr("class", "tip");
+  // Beschriftungen ohne Überlappung: rechts, links, oben oder unten neben dem Punkt
+  const boxes = C.winters.map(w => ({x0: x(w.temp) - 8, x1: x(w.temp) + 8, y0: y(w.wdTwh) - 8, y1: y(w.wdTwh) + 8}));
+  const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const place = {};
+  [...C.winters].sort((a, b) => a.temp - b.temp).forEach(w => {
+    const cx = x(w.temp), cy = y(w.wdTwh), tw = w.label.length * 6.8, th = 14;
+    const cand = [
+      {x: cx + 11, y: cy + 4, a: "start", b: {x0: cx + 10, x1: cx + 11 + tw, y0: cy - 7, y1: cy + 7}},
+      {x: cx - 11, y: cy + 4, a: "end", b: {x0: cx - 11 - tw, x1: cx - 10, y0: cy - 7, y1: cy + 7}},
+      {x: cx, y: cy - 13, a: "middle", b: {x0: cx - tw / 2, x1: cx + tw / 2, y0: cy - 13 - th + 3, y1: cy - 10}},
+      {x: cx, y: cy + 23, a: "middle", b: {x0: cx - tw / 2, x1: cx + tw / 2, y0: cy + 11, y1: cy + 24}},
+    ].filter(c => c.b.x0 >= m.left - 4 && c.b.x1 <= W);
+    const ok = cand.find(c => !boxes.some(bx => hit(c.b, bx))) || cand[0];
+    boxes.push(ok.b);
+    place[w.label] = ok;
+  });
+  C.winters.forEach(w => {
+    const cx = x(w.temp), cy = y(w.wdTwh), col = css(w.era === "vor" ? "--era1" : "--era2");
+    const mark = w.era === "vor"
+      ? svg.append("circle").attr("cx", cx).attr("cy", cy).attr("r", 6.5)
+      : svg.append("rect").attr("x", cx - 6).attr("y", cy - 6).attr("width", 12).attr("height", 12).attr("rx", 2);
+    mark.attr("fill", col).attr("stroke", css("--card")).attr("stroke-width", 2);
+    const pl = place[w.label];
+    svg.append("text").attr("x", pl.x).attr("y", pl.y).attr("text-anchor", pl.a).attr("font-size", 12).attr("fill", css("--text-secondary"))
+      .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 3).text(w.label);
+    svg.append("circle").attr("cx", cx).attr("cy", cy).attr("r", 16).attr("fill", "transparent")
+      .on("pointerenter", () => {
+        tip.style("display", "block").html(`<b>Winter ${w.label}</b>` +
+          `<div>Ø ${de(w.temp, 1, false, " °C")} <span class="muted">(${de(w.dev, 1, true, " °C")} zur Norm)</span></div>` +
+          `<div>Ausspeicherung: <b>${de(w.wdTwh, 0, false, " TWh")}</b></div>` +
+          `<div class="muted">Einspeicherung ${de(w.injTwh, 0, false, " TWh")} · Saldo ${de(w.netTwh, 0, true, " TWh")}</div>` +
+          `<div class="muted">Start 1.10.: ${de(w.startTwh, 0, false, " TWh")}</div>`);
+        const tw = tip.node().offsetWidth;
+        tip.style("left", (cx + 18 + tw > W ? cx - tw - 18 : cx + 18) + "px").style("top", Math.max(0, cy - 40) + "px");
+      })
+      .on("pointerleave", () => tip.style("display", "none"));
+  });
+}
+
+function drawAll() { drawMain(); drawScen(); drawClim(); drawGap(); }
 drawAll();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
@@ -1384,7 +1590,8 @@ document.getElementById("footer").innerHTML =
     ? `Aktualität: Alle Quellen beruhen auf AGSI+, das den Füllstand eines Gastags am Folgeabend veröffentlicht (19:30/23:00 Uhr). ` +
       `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. `
     : `Aktualität: AGSI+ veröffentlicht den Füllstand eines Gastags am Folgeabend (19:30, Nachlieferungen 23:00 Uhr). ` +
-      `Durchschnitt ${yrs} selbst berechnet; er stimmt mit dem des NDR auf ±0,05 Pp überein. `) +
+      `Durchschnitt ${yrs} selbst berechnet; er stimmt mit dem des NDR auf ±0,05 Pp überein. ` +
+      (R.climate ? `Temperaturen: <a href="https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/air_temperature_mean/">Deutscher Wetterdienst</a> (bis ${R.climate.dwdBis}). ` : "")) +
   `<a href="https://github.com/therealegghat/gasspeicher/blob/main/DATENQUELLEN.md">Datenquellen im Vergleich</a>`;
 </script>
 </body>
@@ -1456,6 +1663,9 @@ def main() -> None:
                 raise SystemExit("--ref erwartet z. B. 2017-2021 oder 'gleitend'.")
             fixed = (min(a, b), max(a, b))
         result = analyse(rows, args.years, fixed)
+        if source == "agsi":
+            valid = {k: v for k, v in rows.items() if v["full"] is not None}
+            result["climate"] = climate_winters(valid, fetch_dwd(fetch=not args.no_fetch))
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):
