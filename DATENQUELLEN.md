@@ -48,6 +48,8 @@ Wie der NDR vergleicht das Skript standardmäßig mit dem **festen** Zeitraum 20
 
 Für jeden früheren Winter seit 2015/16 nimmt das Skript die Veränderung des Speicherinhalts in **TWh** vom selben Kalendertag an bis Ende Mai und überträgt sie auf den heutigen Inhalt. Es rechnet in TWh, weil sich die Speicherkapazität über die Jahre verändert hat. Prozentwerte beziehen sich auf die heutige Kapazität.
 
+Die Grafik hat eine feste Zeitachse vom 1. Oktober bis 31. Mai. Alle Linien gehen heute durch den heutigen Füllstand. Links davon (blass) steht, wie dieselben Winter bis zu diesem Tag verlaufen waren, auf den heutigen Stand verschoben, dazu der tatsächliche Verlauf seit 1. Oktober. Von Juni bis September entfällt das Szenario.
+
 Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Einspeicherung), nicht der gesamte Gasverbrauch in Deutschland. Der größte Teil des Verbrauchs wird laufend über Importe gedeckt. Die Entnahme hängt außerdem vom Wetter, von Importen und Preisen und vom Füllstand selbst ab: Volle Speicher geben mehr ab. Das Szenario ist deshalb keine Prognose, sondern eine Einordnung.
 
 ## Wetterdaten: Deutscher Wetterdienst

@@ -565,55 +565,73 @@ def _shift(d: dt.date, year: int) -> dt.date:
 def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
     """Was wäre, wenn ab heute so viel Gas entnommen wird wie in früheren Wintern?
 
-    Für jeden früheren Winter: Veränderung des Speicherinhalts (TWh) vom selben Kalendertag an
-    bis Ende Mai, aufaddiert auf den heutigen Inhalt. In TWh gerechnet, weil sich die
-    Speicherkapazität über die Jahre verändert hat; Prozent beziehen sich auf die heutige Kapazität.
+    Für jeden früheren Winter: Verlauf des Speicherinhalts (TWh) vom 1. Oktober bis Ende Mai,
+    so verschoben, dass er heute durch den heutigen Inhalt geht. Der Teil nach heute ist das
+    Szenario, der Teil davor zeigt, wie der Winter bis zum selben Tag verlaufen war.
+    In TWh gerechnet, weil sich die Speicherkapazität über die Jahre verändert hat;
+    Prozent beziehen sich auf die heutige Kapazität.
     """
     cur = valid[latest.isoformat()]
     if cur.get("gasInStorage") is None or not cur.get("workingGasVolume"):
         return None
     cur_twh, wgv = cur["gasInStorage"], cur["workingGasVolume"]
-    end = dt.date(latest.year + (1 if latest.month >= 6 else 0), 5, 31)
-    n = (end - latest).days
-    feb1 = dt.date(latest.year + (1 if latest.month >= 2 else 0), 2, 1)
-    i_feb1 = (feb1 - latest).days if 0 < (feb1 - latest).days <= n else None
-    first_year = min(int(k[:4]) for k in valid)
+    sy = storage_year(latest)
+    a0, end = dt.date(sy, 10, 1), dt.date(sy + 1, 5, 31)
+    if latest > end:
+        return None  # Juni–September: Entnahmesaison vorbei
+    n_all = (end - a0).days + 1
+    today = (latest - a0).days
+    feb1 = dt.date(sy + 1, 2, 1)
+    i_feb1 = (feb1 - a0).days if feb1 > latest else None
+    first_sy = storage_year(dt.date.fromisoformat(min(valid)))
     winters = []
-    for y in range(first_year, latest.year):
-        start = _shift(latest, y)
-        s_row = valid.get(start.isoformat())
-        if not s_row or s_row.get("gasInStorage") is None:
+    for y in range(first_sy, sy):
+        h0 = dt.date(y, 10, 1)
+        # Index i ↔ gleicher Kalendertag; im Schaltjahr fällt der 29.02. weg bzw. wird doppelt genutzt
+        def hist(i):
+            d = a0 + dt.timedelta(days=i)
+            row = valid.get(_shift(d, d.year - sy + y).isoformat())
+            return row.get("gasInStorage") if row else None
+        s_twh = hist(today)
+        if s_twh is None:
             continue
-        s_twh = s_row["gasInStorage"]
         path, low = [], None
-        for i in range(n + 1):
-            row = valid.get((start + dt.timedelta(days=i)).isoformat())
-            v = row.get("gasInStorage") if row else None
+        for i in range(n_all):
+            v = hist(i)
             if v is None:
                 path.append(None)
                 continue
-            proj = cur_twh + (v - s_twh)
-            path.append(round(proj / wgv * 100, 2))
-            if low is None or v < low[1]:
-                low = (start + dt.timedelta(days=i), v)
-        if low is None or sum(p is not None for p in path) < n * 0.9:
+            path.append(round((cur_twh + v - s_twh) / wgv * 100, 2))
+            if i >= today and (low is None or v < low[1]):
+                low = (i, v)
+        future = path[today:]
+        if low is None or sum(p is not None for p in future) < len(future) * 0.9:
             continue  # Winter unvollständig
         draw = s_twh - low[1]
         land = cur_twh - draw
-        empty = next((i for i, p in enumerate(path) if p is not None and p <= 0), None)
+        empty = next((today + j for j, p in enumerate(future) if p is not None and p <= 0), None)
+        low_d = a0 + dt.timedelta(days=low[0])
         winters.append({
-            "label": f"{y}/{str(y + 1)[2:]}",
-            "startTwh": round(s_twh, 1), "lowTwh": round(low[1], 1), "lowDate": low[0].isoformat(),
+            "label": sy_label(y),
+            "startTwh": round(s_twh, 1), "lowTwh": round(low[1], 1),
+            "lowDate": _shift(low_d, low_d.year - sy + y).isoformat(),
             "drawTwh": round(draw, 1), "landTwh": round(land, 1), "landPct": round(land / wgv * 100, 1),
-            "emptyDate": (latest + dt.timedelta(days=empty)).isoformat() if empty is not None else None,
+            "emptyDate": (a0 + dt.timedelta(days=empty)).isoformat() if empty is not None else None,
             "feb1Pct": path[i_feb1] if i_feb1 is not None else None,
             "path": path,
         })
     if not winters:
         return None
+    # tatsächlicher Verlauf seit 1. Oktober
+    actual = []
+    for i in range(today + 1):
+        row = valid.get((a0 + dt.timedelta(days=i)).isoformat())
+        v = row.get("gasInStorage") if row else None
+        actual.append(round(v / wgv * 100, 2) if v is not None else None)
     return {
-        "start": latest.isoformat(), "end": end.isoformat(), "curTwh": round(cur_twh, 1), "wgv": round(wgv, 1),
-        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters,
+        "axisStart": a0.isoformat(), "start": latest.isoformat(), "end": end.isoformat(), "todayIdx": today,
+        "curTwh": round(cur_twh, 1), "wgv": round(wgv, 1),
+        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters, "actual": actual,
     }
 
 
@@ -784,7 +802,8 @@ footer a, .source a, .sub a { color: inherit; }
     <p class="lead" id="scenLead"></p>
     <p class="note">Szenario, keine Prognose: Jede Linie zeigt, wie sich der heutige Speicherinhalt entwickeln würde, wenn ab heute
       genauso viel Gas entnommen (und eingespeichert) würde wie im jeweiligen Winter ab demselben Kalendertag. Gerechnet in TWh,
-      Prozent bezogen auf die heutige Kapazität. Unter 0 % heißt: Diese Menge müsste aus Importen oder durch Einsparungen kommen.</p>
+      Prozent bezogen auf die heutige Kapazität. Unter 0 % heißt: Diese Menge müsste aus Importen oder durch Einsparungen kommen.
+      Links von heute (blass): wie dieselben Winter bis zu diesem Tag verlaufen waren, auf den heutigen Stand verschoben.</p>
     <div class="legend" id="legendScen"></div>
     <div class="chart" id="scen"></div>
     <table id="scenTable" style="margin-top:14px"></table>
@@ -1376,6 +1395,7 @@ if (S) {
     ` In ${nEmpty} von ${S.winters.length} Wintern würde das heutige Gas nicht reichen.`;
   document.getElementById("legendScen").innerHTML =
     lg(`<circle cx="11" cy="5" r="4" fill="var(--cur)"/>`, `heute ${de(k.full, 1, false, " %")}`) +
+    lg(lgLine("--cur", 2), `bisher ${YL}`) +
     lg(lgLine("--gap", 2.5), `höchste Entnahme (${worst.label})`) +
     lg(`<line x1="1" y1="5" x2="21" y2="5" stroke="var(--text-muted)" stroke-width="1.5" opacity=".55"/>`, "andere Winter") +
     (S.feb1 ? lg(`<circle cx="11" cy="5" r="3.5" fill="none" stroke="var(--text-secondary)" stroke-width="1.5"/>`, "Vorgabe 1. Februar: 30 %") : "");
@@ -1399,11 +1419,13 @@ function drawScen() {
   const m = {top: 14, right: narrow ? 70 : 96, bottom: 28, left: 38};
   const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
     .attr("aria-label", "Szenarien für den Speicherfüllstand bis Ende Mai, wenn so viel entnommen wird wie in früheren Wintern");
-  const t0 = new Date(S.start + "T00:00:00"), t1 = new Date(S.end + "T00:00:00");
+  // feste Zeitachse 1. Oktober – 31. Mai; heute ist der gemeinsame Ankerpunkt aller Linien
+  const t0 = new Date(S.axisStart + "T00:00:00"), t1 = new Date(S.end + "T00:00:00"), ti = S.todayIdx;
   const n = S.winters[0].path.length;
   const sd = d3.range(n).map(i => d3.timeDay.offset(t0, i));
+  const tn = sd[ti];
   const x = d3.scaleTime().domain([t0, t1]).range([m.left, W - m.right]);
-  const all = S.winters.flatMap(w => w.path).filter(v => v != null);
+  const all = S.winters.flatMap(w => w.path).concat(S.actual).filter(v => v != null);
   const y = d3.scaleLinear().domain([Math.min(-5, d3.min(all) - 9), Math.max(k.full + 5, d3.max(all))]).nice().range([H - m.bottom, m.top]);
   const worst = S.winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a);
 
@@ -1423,14 +1445,35 @@ function drawScen() {
   });
   svg.append("line").attr("x1", m.left).attr("x2", x.range()[1]).attr("y1", y(0)).attr("y2", y(0))
     .attr("stroke", css("--text-secondary")).attr("stroke-width", 1.5);
-  svg.append("text").attr("x", m.left + 6).attr("y", y(0) + 16).attr("font-size", 12).attr("fill", css("--text-secondary"))
+
+
+  // Vergangenheit (links von heute) leicht abgedeckt
+  svg.append("rect").attr("x", m.left).attr("y", m.top).attr("width", x(tn) - m.left).attr("height", H - m.top - m.bottom)
+    .attr("fill", css("--card")).attr("opacity", .45);
+  svg.append("text").attr("x", x(tn) - 6).attr("y", m.top + 12).attr("text-anchor", "end").attr("font-size", 11)
+    .attr("fill", css("--text-muted")).text("bisher");
+  svg.append("text").attr("x", x(tn) + 6).attr("y", m.top + 12).attr("font-size", 11)
+    .attr("fill", css("--text-secondary")).text("Szenario →");
+  svg.append("line").attr("x1", x(tn)).attr("x2", x(tn)).attr("y1", m.top).attr("y2", H - m.bottom)
+    .attr("stroke", css("--cur")).attr("stroke-width", 1.5).attr("stroke-opacity", .6);
+
+  svg.append("text").attr("x", x(tn) + 6).attr("y", y(0) + 16).attr("font-size", 12).attr("fill", css("--text-secondary"))
     .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4).attr("stroke-opacity", .85)
     .text("Speicher leer – darunter fehlt Gas");
-
-  const line = d3.line().defined(v => v != null).x((v, i) => x(sd[i])).y(v => y(v)).curve(d3.curveMonotoneX);
-  S.winters.filter(w => w !== worst).forEach(w => svg.append("path").attr("fill", "none")
-    .attr("stroke", css("--text-muted")).attr("stroke-opacity", .55).attr("stroke-width", 1.5).attr("d", line(w.path)));
-  svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-width", 2.8).attr("d", line(worst.path));
+  // Pfade in zwei Teilen: bis heute blass, ab heute kräftig
+  const line = d3.line().defined(d => d.v != null).x(d => x(sd[d.i])).y(d => y(d.v)).curve(d3.curveMonotoneX);
+  const past = p => p.slice(0, ti + 1).map((v, i) => ({v, i}));
+  const fut = p => p.slice(ti).map((v, j) => ({v, i: ti + j}));
+  const others = S.winters.filter(w => w !== worst);
+  others.forEach(w => svg.append("path").attr("fill", "none")
+    .attr("stroke", css("--text-muted")).attr("stroke-opacity", .22).attr("stroke-width", 1.3).attr("d", line(past(w.path))));
+  svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-opacity", .35).attr("stroke-width", 2)
+    .attr("d", line(past(worst.path)));
+  svg.append("path").attr("fill", "none").attr("stroke", css("--cur")).attr("stroke-width", 2.5)
+    .attr("d", line(S.actual.map((v, i) => ({v, i}))));
+  others.forEach(w => svg.append("path").attr("fill", "none")
+    .attr("stroke", css("--text-muted")).attr("stroke-opacity", .55).attr("stroke-width", 1.5).attr("d", line(fut(w.path))));
+  svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-width", 2.8).attr("d", line(fut(worst.path)));
 
   // Vorgabe 1. Februar
   if (S.feb1) {
@@ -1443,12 +1486,13 @@ function drawScen() {
       .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4).text("Vorgabe 1.2.: 30 %");
   }
   // Start
-  svg.append("circle").attr("cx", x(t0)).attr("cy", y(k.full)).attr("r", 5.5).attr("fill", css("--cur"))
+  svg.append("circle").attr("cx", x(tn)).attr("cy", y(k.full)).attr("r", 6).attr("fill", css("--cur"))
     .attr("stroke", css("--card")).attr("stroke-width", 2);
-  svg.append("text").attr("x", x(t0) + 9).attr("y", y(k.full) - 9).attr("font-size", narrow ? 13 : 14).attr("font-weight", 650)
-    .attr("fill", css("--cur")).text(`heute ${de(k.full, 1, false, " %")}`);
+  svg.append("text").attr("x", x(tn) + 10).attr("y", y(k.full) - 10).attr("font-size", narrow ? 13 : 14).attr("font-weight", 650)
+    .attr("fill", css("--cur")).attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4)
+    .text(`heute ${de(k.full, 1, false, " %")}`);
   // Tiefpunkt der höchsten Entnahme beschriften
-  const li = worst.path.reduce((a, v, i) => v != null && (a < 0 || v < worst.path[a]) ? i : a, -1);
+  const li = worst.path.reduce((a, v, i) => i >= ti && v != null && (a < 0 || v < worst.path[a]) ? i : a, -1);
   if (li >= 0) {
     svg.append("circle").attr("cx", x(sd[li])).attr("cy", y(worst.path[li])).attr("r", 4).attr("fill", css("--gap"));
     const lt = svg.append("text").attr("x", x(sd[li])).attr("y", y(worst.path[li]) + 20).attr("text-anchor", "middle")
@@ -1470,8 +1514,12 @@ function drawScen() {
       const [px] = d3.pointer(ev);
       const i = Math.max(0, Math.min(n - 1, d3.bisector(d => d).center(sd, x.invert(px))));
       const list = S.winters.map(w => ({w, v: w.path[i]})).filter(o => o.v != null).sort((a, b) => a.v - b.v);
+      const act = i <= ti ? S.actual[i] : null;
       rule.style("display", null).attr("x1", x(sd[i])).attr("x2", x(sd[i]));
-      tip.style("display", "block").html(`<div class="muted">${sd[i].toLocaleDateString("de-DE")} – wenn es läuft wie …</div>` +
+      tip.style("display", "block").html(
+        (i < ti ? `<div class="muted">${sd[i].toLocaleDateString("de-DE")} – Winter auf heute verschoben</div>` +
+                  (act != null ? `<div class="row" style="font-weight:650">${YL} tatsächlich: ${de(act, 1, false, " %")}</div>` : "")
+                : `<div class="muted">${sd[i].toLocaleDateString("de-DE")} – wenn es läuft wie …</div>`) +
         list.map(o => `<div class="row"${o.w === worst ? ' style="font-weight:650"' : ""}>${o.w.label}: ` +
           `<span class="${o.v < 0 ? "neg" : ""}">${de(o.v, 1, false, " %")}</span></div>`).join(""));
       const tw = tip.node().offsetWidth;
