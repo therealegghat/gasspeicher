@@ -1425,8 +1425,8 @@ function drawScen() {
   const sd = d3.range(n).map(i => d3.timeDay.offset(t0, i));
   const tn = sd[ti];
   const x = d3.scaleTime().domain([t0, t1]).range([m.left, W - m.right]);
-  const all = S.winters.flatMap(w => w.path).concat(S.actual).filter(v => v != null);
-  const y = d3.scaleLinear().domain([Math.min(-5, d3.min(all) - 9), Math.max(k.full + 5, d3.max(all))]).nice().range([H - m.bottom, m.top]);
+  // feste y-Achse (−40 bis 100 %), damit Bilder verschiedener Tage vergleichbar bleiben (Animation)
+  const y = d3.scaleLinear().domain([-40, 100]).range([H - m.bottom, m.top]).clamp(true);
   const worst = S.winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a);
 
   // Bereich unter 0 = fehlendes Gas
