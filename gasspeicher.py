@@ -595,9 +595,10 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
         s_twh = hist(today)
         if s_twh is None:
             continue
-        path, low = [], None
+        path, low, raw = [], None, []
         for i in range(n_all):
             v = hist(i)
+            raw.append(round(v, 2) if v is not None else None)
             if v is None:
                 path.append(None)
                 continue
@@ -618,7 +619,7 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
             "drawTwh": round(draw, 1), "landTwh": round(land, 1), "landPct": round(land / wgv * 100, 1),
             "emptyDate": (a0 + dt.timedelta(days=empty)).isoformat() if empty is not None else None,
             "feb1Pct": path[i_feb1] if i_feb1 is not None else None,
-            "path": path,
+            "hist": raw,  # Speicherinhalt (TWh) des Winters, 1. Oktober bis 31. Mai – für die Animation
         })
     if not winters:
         return None
@@ -627,11 +628,11 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
     for i in range(today + 1):
         row = valid.get((a0 + dt.timedelta(days=i)).isoformat())
         v = row.get("gasInStorage") if row else None
-        actual.append(round(v / wgv * 100, 2) if v is not None else None)
+        actual.append(round(v, 2) if v is not None else None)
     return {
         "axisStart": a0.isoformat(), "start": latest.isoformat(), "end": end.isoformat(), "todayIdx": today,
         "curTwh": round(cur_twh, 1), "wgv": round(wgv, 1),
-        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters, "actual": actual,
+        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters, "actualTwh": actual,
     }
 
 
@@ -755,6 +756,12 @@ tr.current td { font-weight: 650; }
   padding: 4px 11px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--card); color: var(--text-primary); font-weight: 600;
   box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.player { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px; color: var(--text-secondary); }
+.player button { font: inherit; font-size: 13px; width: 34px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text-primary); cursor: pointer; }
+.player button:focus-visible, .player input:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
+.player input { flex: 1; min-width: 0; accent-color: var(--cur); }
+.player span { min-width: 92px; font-variant-numeric: tabular-nums; }
 .seg button:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
 .ctl-label { font-size: 12px; color: var(--text-muted); margin-right: 2px; }
 .tip .big { font-size: 17px; font-weight: 700; }
@@ -806,6 +813,11 @@ footer a, .source a, .sub a { color: inherit; }
       Links von heute (blass): wie dieselben Winter bis zu diesem Tag verlaufen waren, auf den heutigen Stand verschoben.</p>
     <div class="legend" id="legendScen"></div>
     <div class="chart" id="scen"></div>
+    <div class="player" id="scenPlayer">
+      <button type="button" id="scenPlay" aria-label="Abspielen">▶</button>
+      <input type="range" id="scenSlider" min="0" value="0" aria-label="Stichtag">
+      <span id="scenDay"></span>
+    </div>
     <table id="scenTable" style="margin-top:14px"></table>
   </section>
 
@@ -1411,8 +1423,28 @@ if (S) {
       `<td>${w.emptyDate ? dLong(w.emptyDate) : "–"}</td></tr>`).join("") + `</table></div>`;
 }
 
+// Szenario für einen beliebigen Stichtag (Index ab 1. Oktober) – Grundlage der Animation
+function scenFrame(ti) {
+  const A = S.actualTwh, wgv = S.wgv;
+  let cur = A[ti], j = ti;
+  while (cur == null && j > 0) cur = A[--j];
+  const winters = S.winters.map(w => {
+    const s0 = w.hist[ti];
+    if (s0 == null || cur == null) return null;
+    const path = w.hist.map(v => v == null ? null : +((cur + v - s0) / wgv * 100).toFixed(2));
+    const lowV = d3.min(w.hist.slice(ti).filter(v => v != null));
+    const draw = s0 - lowV, land = cur - draw;
+    return {label: w.label, path, drawTwh: draw, landTwh: land, landPct: land / wgv * 100};
+  }).filter(Boolean);
+  const worst = winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a, winters[0]);
+  return {ti, curPct: cur / wgv * 100, winters, worst, actual: A.slice(0, ti + 1).map(v => v == null ? null : v / wgv * 100),
+          isToday: ti === S.todayIdx};
+}
+let scenTi = S ? S.todayIdx : 0;
+
 function drawScen() {
   if (!S) return;
+  const f = scenFrame(scenTi);
   const el = document.getElementById("scen");
   el.innerHTML = "";
   const W = el.clientWidth, narrow = W < 600, H = narrow ? 320 : 400;
@@ -1420,14 +1452,14 @@ function drawScen() {
   const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
     .attr("aria-label", "Szenarien für den Speicherfüllstand bis Ende Mai, wenn so viel entnommen wird wie in früheren Wintern");
   // feste Zeitachse 1. Oktober – 31. Mai; heute ist der gemeinsame Ankerpunkt aller Linien
-  const t0 = new Date(S.axisStart + "T00:00:00"), t1 = new Date(S.end + "T00:00:00"), ti = S.todayIdx;
-  const n = S.winters[0].path.length;
+  const t0 = new Date(S.axisStart + "T00:00:00"), t1 = new Date(S.end + "T00:00:00"), ti = f.ti;
+  const n = S.winters[0].hist.length;
   const sd = d3.range(n).map(i => d3.timeDay.offset(t0, i));
   const tn = sd[ti];
   const x = d3.scaleTime().domain([t0, t1]).range([m.left, W - m.right]);
   // feste y-Achse (−40 bis 100 %), damit Bilder verschiedener Tage vergleichbar bleiben (Animation)
   const y = d3.scaleLinear().domain([-40, 100]).range([H - m.bottom, m.top]).clamp(true);
-  const worst = S.winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a);
+  const worst = f.worst;
 
   // Bereich unter 0 = fehlendes Gas
   svg.append("rect").attr("x", m.left).attr("width", x.range()[1] - m.left).attr("y", y(0)).attr("height", y.range()[0] - y(0))
@@ -1451,7 +1483,7 @@ function drawScen() {
   svg.append("rect").attr("x", m.left).attr("y", m.top).attr("width", x(tn) - m.left).attr("height", H - m.top - m.bottom)
     .attr("fill", css("--card")).attr("opacity", .45);
   svg.append("text").attr("x", x(tn) - 6).attr("y", m.top + 12).attr("text-anchor", "end").attr("font-size", 11)
-    .attr("fill", css("--text-muted")).text("bisher");
+    .attr("fill", css("--text-muted")).text(ti > 20 ? "bisher" : "");
   svg.append("text").attr("x", x(tn) + 6).attr("y", m.top + 12).attr("font-size", 11)
     .attr("fill", css("--text-secondary")).text("Szenario →");
   svg.append("line").attr("x1", x(tn)).attr("x2", x(tn)).attr("y1", m.top).attr("y2", H - m.bottom)
@@ -1464,13 +1496,13 @@ function drawScen() {
   const line = d3.line().defined(d => d.v != null).x(d => x(sd[d.i])).y(d => y(d.v)).curve(d3.curveMonotoneX);
   const past = p => p.slice(0, ti + 1).map((v, i) => ({v, i}));
   const fut = p => p.slice(ti).map((v, j) => ({v, i: ti + j}));
-  const others = S.winters.filter(w => w !== worst);
+  const others = f.winters.filter(w => w !== worst);
   others.forEach(w => svg.append("path").attr("fill", "none")
     .attr("stroke", css("--text-muted")).attr("stroke-opacity", .22).attr("stroke-width", 1.3).attr("d", line(past(w.path))));
   svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-opacity", .35).attr("stroke-width", 2)
     .attr("d", line(past(worst.path)));
   svg.append("path").attr("fill", "none").attr("stroke", css("--cur")).attr("stroke-width", 2.5)
-    .attr("d", line(S.actual.map((v, i) => ({v, i}))));
+    .attr("d", line(f.actual.map((v, i) => ({v, i}))));
   others.forEach(w => svg.append("path").attr("fill", "none")
     .attr("stroke", css("--text-muted")).attr("stroke-opacity", .55).attr("stroke-width", 1.5).attr("d", line(fut(w.path))));
   svg.append("path").attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-width", 2.8).attr("d", line(fut(worst.path)));
@@ -1486,11 +1518,11 @@ function drawScen() {
       .attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4).text("Vorgabe 1.2.: 30 %");
   }
   // Start
-  svg.append("circle").attr("cx", x(tn)).attr("cy", y(k.full)).attr("r", 6).attr("fill", css("--cur"))
+  svg.append("circle").attr("cx", x(tn)).attr("cy", y(f.curPct)).attr("r", 6).attr("fill", css("--cur"))
     .attr("stroke", css("--card")).attr("stroke-width", 2);
-  svg.append("text").attr("x", x(tn) + 10).attr("y", y(k.full) - 10).attr("font-size", narrow ? 13 : 14).attr("font-weight", 650)
+  svg.append("text").attr("x", x(tn) + 10).attr("y", y(f.curPct) - 10).attr("font-size", narrow ? 13 : 14).attr("font-weight", 650)
     .attr("fill", css("--cur")).attr("paint-order", "stroke").attr("stroke", css("--card")).attr("stroke-width", 4)
-    .text(`heute ${de(k.full, 1, false, " %")}`);
+    .text(`${f.isToday ? "heute" : tn.toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"}) + ":"} ${de(f.curPct, 1, false, " %")}`);
   // Tiefpunkt der höchsten Entnahme beschriften
   const li = worst.path.reduce((a, v, i) => i >= ti && v != null && (a < 0 || v < worst.path[a]) ? i : a, -1);
   if (li >= 0) {
@@ -1501,7 +1533,6 @@ function drawScen() {
       .text(`${de(worst.landPct, 1, false, " %")} wie ${worst.label}`);
   }
   // Endwerte rechts: nur die höchste Entnahme und Spannweite
-  const ends = S.winters.map(w => w.path[n - 1]).filter(v => v != null);
   svg.append("text").attr("x", x.range()[1] + 8).attr("y", y(worst.path[n - 1] ?? 0) + 4).attr("font-size", 12)
     .attr("fill", css("--gap")).attr("font-weight", 650).text(worst.label);
 
@@ -1513,11 +1544,11 @@ function drawScen() {
     .on("pointermove", ev => {
       const [px] = d3.pointer(ev);
       const i = Math.max(0, Math.min(n - 1, d3.bisector(d => d).center(sd, x.invert(px))));
-      const list = S.winters.map(w => ({w, v: w.path[i]})).filter(o => o.v != null).sort((a, b) => a.v - b.v);
-      const act = i <= ti ? S.actual[i] : null;
+      const list = f.winters.map(w => ({w, v: w.path[i]})).filter(o => o.v != null).sort((a, b) => a.v - b.v);
+      const act = i <= ti ? f.actual[i] : null;
       rule.style("display", null).attr("x1", x(sd[i])).attr("x2", x(sd[i]));
       tip.style("display", "block").html(
-        (i < ti ? `<div class="muted">${sd[i].toLocaleDateString("de-DE")} – Winter auf heute verschoben</div>` +
+        (i < ti ? `<div class="muted">${sd[i].toLocaleDateString("de-DE")} – Winter auf ${f.isToday ? "heute" : "den Stichtag"} verschoben</div>` +
                   (act != null ? `<div class="row" style="font-weight:650">${YL} tatsächlich: ${de(act, 1, false, " %")}</div>` : "")
                 : `<div class="muted">${sd[i].toLocaleDateString("de-DE")} – wenn es läuft wie …</div>`) +
         list.map(o => `<div class="row"${o.w === worst ? ' style="font-weight:650"' : ""}>${o.w.label}: ` +
@@ -1526,6 +1557,30 @@ function drawScen() {
       tip.style("left", (x(sd[i]) + 14 + tw > W ? x(sd[i]) - tw - 14 : x(sd[i]) + 14) + "px").style("top", m.top + "px");
     })
     .on("pointerleave", () => { rule.style("display", "none"); tip.style("display", "none"); });
+}
+
+/* ---------- Animation: Stichtag vom 1. Oktober bis heute ---------- */
+if (S) {
+  const btn = document.getElementById("scenPlay"), sl = document.getElementById("scenSlider"), lab = document.getElementById("scenDay");
+  const t0 = new Date(S.axisStart + "T00:00:00");
+  sl.max = S.todayIdx; sl.value = S.todayIdx;
+  let timer = null;
+  const show = i => {
+    scenTi = i; sl.value = i;
+    const d = d3.timeDay.offset(t0, i);
+    lab.textContent = i === S.todayIdx ? `heute (${d.toLocaleDateString("de-DE")})` : d.toLocaleDateString("de-DE");
+    drawScen();
+  };
+  const stop = () => { clearInterval(timer); timer = null; btn.textContent = "▶"; btn.setAttribute("aria-label", "Abspielen"); };
+  btn.addEventListener("click", () => {
+    if (timer) return stop();
+    let i = scenTi >= S.todayIdx ? 0 : scenTi;
+    btn.textContent = "❚❚"; btn.setAttribute("aria-label", "Anhalten");
+    show(i);
+    timer = setInterval(() => { if (++i > S.todayIdx) return stop(); show(i); }, Math.max(40, 6000 / S.todayIdx));
+  });
+  sl.addEventListener("input", () => { stop(); show(+sl.value); });
+  show(S.todayIdx);
 }
 
 /* ---------- Wetter und Ausspeicherung ---------- */
