@@ -2,6 +2,7 @@
 .env
 # wird bei jedem Lauf neu erzeugt
 gasspeicher_bericht.html
+gasspeicher_szenario.gif
 gasspeicher_de.csv
 ndr_gasspeicher_2026.csv
 __pycache__/

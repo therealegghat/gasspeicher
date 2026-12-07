@@ -13,4 +13,10 @@ Lokal:
 python3 gasspeicher.py --open
 ```
 
-Die GitHub Action `.github/workflows/pages.yml` erzeugt den Bericht täglich neu und veröffentlicht ihn auf GitHub Pages.
+Die GitHub Action `.github/workflows/pages.yml` erzeugt den Bericht täglich neu und veröffentlicht ihn auf GitHub Pages, dazu ein GIF der Szenario-Grafik (`szenario.gif`, auf der Seite verlinkt).
+
+GIF lokal erzeugen (braucht Chrome und ffmpeg, nutzt den zuletzt erzeugten Bericht):
+
+```bash
+python3 szenario_gif.py
+```

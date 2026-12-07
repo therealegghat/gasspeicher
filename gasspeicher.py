@@ -819,6 +819,7 @@ footer a, .source a, .sub a { color: inherit; }
       <span id="scenDay"></span>
     </div>
     <table id="scenTable" style="margin-top:14px"></table>
+    <p class="note" id="scenGif" hidden><a href="szenario.gif" download="gasspeicher-szenario.gif">Animation als GIF herunterladen</a> (wird täglich neu erzeugt)</p>
   </section>
 
   <section class="card" id="climCard" hidden>
@@ -1581,6 +1582,9 @@ if (S) {
   });
   sl.addEventListener("input", () => { stop(); show(+sl.value); });
   show(S.todayIdx);
+  // Link nur zeigen, wenn das GIF neben der Seite liegt (GitHub Pages)
+  if (location.protocol.startsWith("http"))
+    fetch("szenario.gif", {method: "HEAD"}).then(r => { if (r.ok) document.getElementById("scenGif").hidden = false; }).catch(() => {});
 }
 
 /* ---------- Wetter und Ausspeicherung ---------- */

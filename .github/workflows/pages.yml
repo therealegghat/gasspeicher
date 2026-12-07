@@ -38,8 +38,14 @@ jobs:
           # optional: Repository-Secret AGSI_API_KEY anlegen, dann wird AGSI+ genutzt
           AGSI_API_KEY: ${{ secrets.AGSI_API_KEY }}
         run: python gasspeicher.py
+      - name: Szenario-GIF erzeugen
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core >/dev/null
+          python szenario_gif.py
       - name: Seite zusammenstellen
-        run: mkdir -p _site && cp gasspeicher_bericht.html _site/index.html
+        run: |
+          mkdir -p _site && cp gasspeicher_bericht.html _site/index.html
+          if [ -f gasspeicher_szenario.gif ]; then cp gasspeicher_szenario.gif _site/szenario.gif; fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
