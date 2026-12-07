@@ -575,6 +575,7 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
     if cur.get("gasInStorage") is None or not cur.get("workingGasVolume"):
         return None
     cur_twh, wgv = cur["gasInStorage"], cur["workingGasVolume"]
+    cur_pct = cur["full"]  # offizieller Füllstand; Szenarien = dieser Wert ± Veränderung in TWh
     sy = storage_year(latest)
     a0, end = dt.date(sy, 10, 1), dt.date(sy + 1, 5, 31)
     if latest > end:
@@ -602,7 +603,7 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
             if v is None:
                 path.append(None)
                 continue
-            path.append(round((cur_twh + v - s_twh) / wgv * 100, 2))
+            path.append(round(cur_pct + (v - s_twh) / wgv * 100, 2))
             if i >= today and (low is None or v < low[1]):
                 low = (i, v)
         future = path[today:]
@@ -616,7 +617,7 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
             "label": sy_label(y),
             "startTwh": round(s_twh, 1), "lowTwh": round(low[1], 1),
             "lowDate": _shift(low_d, low_d.year - sy + y).isoformat(),
-            "drawTwh": round(draw, 1), "landTwh": round(land, 1), "landPct": round(land / wgv * 100, 1),
+            "drawTwh": round(draw, 1), "landTwh": round(land, 1), "landPct": round(cur_pct - draw / wgv * 100, 1),
             "emptyDate": (a0 + dt.timedelta(days=empty)).isoformat() if empty is not None else None,
             "feb1Pct": path[i_feb1] if i_feb1 is not None else None,
             "hist": raw,  # Speicherinhalt (TWh) des Winters, 1. Oktober bis 31. Mai – für die Animation
@@ -624,15 +625,16 @@ def winter_scenarios(valid: dict[str, dict], latest: dt.date) -> dict | None:
     if not winters:
         return None
     # tatsächlicher Verlauf seit 1. Oktober
-    actual = []
+    actual, actual_pct = [], []
     for i in range(today + 1):
         row = valid.get((a0 + dt.timedelta(days=i)).isoformat())
         v = row.get("gasInStorage") if row else None
         actual.append(round(v, 2) if v is not None else None)
+        actual_pct.append(row["full"] if row and v is not None else None)
     return {
         "axisStart": a0.isoformat(), "start": latest.isoformat(), "end": end.isoformat(), "todayIdx": today,
         "curTwh": round(cur_twh, 1), "wgv": round(wgv, 1),
-        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters, "actualTwh": actual,
+        "feb1": feb1.isoformat() if i_feb1 is not None else None, "winters": winters, "actualTwh": actual, "actualPct": actual_pct,
     }
 
 
@@ -1426,19 +1428,20 @@ if (S) {
 
 // Szenario für einen beliebigen Stichtag (Index ab 1. Oktober) – Grundlage der Animation
 function scenFrame(ti) {
-  const A = S.actualTwh, wgv = S.wgv;
-  let cur = A[ti], j = ti;
-  while (cur == null && j > 0) cur = A[--j];
+  // Prozent = offizieller Füllstand des Stichtags ± Veränderung in TWh (wie in Python)
+  const A = S.actualTwh, P = S.actualPct, wgv = S.wgv;
+  let cur = A[ti], pct = P[ti], j = ti;
+  while (cur == null && j > 0) { cur = A[--j]; pct = P[j]; }
   const winters = S.winters.map(w => {
     const s0 = w.hist[ti];
     if (s0 == null || cur == null) return null;
-    const path = w.hist.map(v => v == null ? null : +((cur + v - s0) / wgv * 100).toFixed(2));
+    const path = w.hist.map(v => v == null ? null : +(pct + (v - s0) / wgv * 100).toFixed(2));
     const lowV = d3.min(w.hist.slice(ti).filter(v => v != null));
     const draw = s0 - lowV, land = cur - draw;
-    return {label: w.label, path, drawTwh: draw, landTwh: land, landPct: land / wgv * 100};
+    return {label: w.label, path, drawTwh: draw, landTwh: land, landPct: pct - draw / wgv * 100};
   }).filter(Boolean);
   const worst = winters.reduce((a, w) => w.drawTwh > a.drawTwh ? w : a, winters[0]);
-  return {ti, curPct: cur / wgv * 100, winters, worst, actual: A.slice(0, ti + 1).map(v => v == null ? null : v / wgv * 100),
+  return {ti, curPct: pct, winters, worst, actual: P.slice(0, ti + 1),
           isToday: ti === S.todayIdx};
 }
 let scenTi = S ? S.todayIdx : 0;
