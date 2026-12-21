@@ -961,7 +961,7 @@ tr.current td { font-weight: 650; }
 tr.hl td { font-weight: 650; }
 tr.prov td { color: var(--text-secondary); font-style: italic; }
 .scroll { overflow-x: auto; }
-#scenTable td, #scenTable th, #climTable td, #climTable th { white-space: nowrap; }
+#days td, #days th, #scenTable td, #scenTable th, #climTable td, #climTable th { white-space: nowrap; }
 footer { color: var(--text-muted); font-size: 12px; }
 footer a, .source a, .sub a { color: inherit; }
 </style>
@@ -1052,7 +1052,7 @@ footer a, .source a, .sub a { color: inherit; }
     <section class="card">
       <h2>Letzte 14 Tage</h2>
       <p class="note">Positive Tagesänderung = Einspeicherung</p>
-      <table id="days"></table>
+      <div class="scroll"><table id="days"></table></div>
     </section>
   </div>
 
@@ -2073,11 +2073,12 @@ document.getElementById("hist").innerHTML =
     return `<tr class="${h.year === Y ? "current" : ""}"><td>${syl(h.year)}</td><td>${de(h.full, 1, false, " %")}</td>
       ${hasTwh ? `<td>${de(h.twh, 1)}</td>` : ""}<td class="${d == null ? "" : cls(d)}">${d == null ? "" : de(d, 1, true, " Pp")}</td></tr>`; }).join("");
 
+const hasTemp = R.lastDays.some(d => d.temp != null);
 document.getElementById("days").innerHTML =
-  `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th></tr>` +
+  `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
   R.lastDays.map((d, i) => { const p = R.lastDays[i + 1]; const ch = p ? d.full - p.full : null;
     return `<tr><td>${dDate(d.date)}</td><td>${de(d.full, 2, false, " %")}</td>${hasTwh ? `<td>${de(d.gasInStorage, 1)}</td>` : ""}
-      <td class="${cls(ch)}">${ch == null ? "" : de(ch, 2, true, " Pp")}</td></tr>`; }).join("");
+      <td class="${cls(ch)}">${ch == null ? "" : de(ch, 2, true, " Pp")}</td>${hasTemp ? `<td>${de(d.temp, 1, false, " °C")}</td>` : ""}</tr>`; }).join("");
 
 document.getElementById("footer").innerHTML =
   `Erzeugt ${new Date(R.generated).toLocaleString("de-DE")} · Daten: ` +
@@ -2169,6 +2170,8 @@ def main() -> None:
             daily = fetch_dwd_daily(fetch=not args.no_fetch)
             result["climate"] = climate_winters(valid, temps, daily)
             result["climateDaily"] = climate_daily(valid, daily, temps)
+            for d in result["lastDays"]:
+                d["temp"] = daily.get(dt.date.fromisoformat(d["date"]))
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):
