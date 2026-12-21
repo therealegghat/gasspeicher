@@ -308,7 +308,8 @@ def fetch_dwd_daily(fetch: bool = True) -> dict[dt.date, float]:
     """Tagesmittel der Lufttemperatur für Deutschland (DWD, HYRAS-DE-TAS), ab Oktober 2015.
 
     Je Kalenderjahr gibt es eine Datei (gut 60 MB), geladen werden nur Jahre mit fehlenden Tagen.
-    Die letzten 30 vorhandenen Tage werden dabei neu berechnet (nachträgliche Korrekturen).
+    Die letzten 50 vorhandenen Tage werden dabei neu berechnet: Der DWD ersetzt am Anfang und in der
+    Mitte eines Monats den ganzen Vormonat durch geprüfte Werte.
     """
     temps: dict[dt.date, float] = {}
     if DWD_DAY_CSV_FILE.exists():
@@ -326,7 +327,7 @@ def fetch_dwd_daily(fetch: bool = True) -> dict[dt.date, float]:
     except ImportError:
         print("  Tagestemperaturen: h5py fehlt (pip install -r requirements.txt) – nutze Zwischenspeicher.", file=sys.stderr)
         return temps
-    redo = set(sorted(temps)[-30:])
+    redo = set(sorted(temps)[-50:])
     for y in years:
         print(f"Lade Tagestemperaturen des DWD {y} …")
         try:
@@ -1052,7 +1053,7 @@ footer a, .source a, .sub a { color: inherit; }
     </section>
     <section class="card">
       <h2>Letzte 14 Tage</h2>
-      <p class="note">Positive Tagesänderung = Einspeicherung</p>
+      <p class="note">Positive Tagesänderung = Einspeicherung<span id="daysTemp" hidden>. Gastag: 6 Uhr bis 6 Uhr am Folgetag; Temperatur: 1 Uhr bis 1 Uhr (DWD, Winterzeit)</span></p>
       <div class="scroll"><table id="days"></table></div>
     </section>
   </div>
@@ -2075,6 +2076,7 @@ document.getElementById("hist").innerHTML =
       ${hasTwh ? `<td>${de(h.twh, 1)}</td>` : ""}<td class="${d == null ? "" : cls(d)}">${d == null ? "" : de(d, 1, true, " Pp")}</td></tr>`; }).join("");
 
 const hasTemp = R.lastDays.some(d => d.temp != null);
+document.getElementById("daysTemp").hidden = !hasTemp;
 document.getElementById("days").innerHTML =
   `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
   R.lastDays.map((d, i) => { const p = R.lastDays[i + 1]; const ch = p ? d.full - p.full : null;

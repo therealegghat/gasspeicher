@@ -64,9 +64,10 @@ Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Ein
 ### Tageswerte (HYRAS)
 
 - **Quelle:** DWD, HYRAS-DE-TAS v6.1, Tagesmittel der Lufttemperatur auf einem 1-km-Raster: https://opendata.dwd.de/climate_environment/CDC/grids_germany/daily/hyras_de/air_temperature_mean/
-- **Berechnung:** Mittel über alle Rasterpunkte in Deutschland, gespeichert in `gasspeicher_dwd_tag.csv` (ab 1.10.2015). Je Kalenderjahr gibt es eine NetCDF-Datei (gut 60 MB); geladen wird nur, wenn Tage fehlen. Dabei werden die letzten 30 Tage neu berechnet.
+- **Berechnung:** Mittel über alle Rasterpunkte in Deutschland, gespeichert in `gasspeicher_dwd_tag.csv` (ab 1.10.2015). Je Kalenderjahr gibt es eine NetCDF-Datei (gut 60 MB); geladen wird nur, wenn Tage fehlen. Dabei werden die letzten 50 Tage neu berechnet, weil der DWD am Anfang und in der Mitte eines Monats den ganzen Vormonat durch geprüfte Werte ersetzt.
 - **Aktualität:** Am 21.12.2026 war der Vortag um 8:55 Uhr enthalten. Der Lauf um 23:15 Uhr hat damit Temperatur und Gasdaten bis zum Vortag.
 - **Abgleich:** In allen 134 Monaten von Oktober 2015 bis November 2026 liegt das Monatsmittel aus Tageswerten 0,01 bis 0,09 °C unter dem amtlichen Gebietsmittel (im Schnitt 0,06 °C). Das wird nicht korrigiert.
+- **Gastag und Temperaturtag:** Der DWD mittelt von 0 bis 24 Uhr UTC, im Winter also 1 bis 1 Uhr MEZ; der Gastag läuft von 6 bis 6 Uhr. Beide tragen dasselbe Datum und überlappen im Winter 19 von 24 Stunden. Die Zuordnung passt: In den Wintern 2015/16–2025/26 hängt die Ausspeicherung am stärksten mit der Temperatur desselben Datums zusammen (r = −0,81; Vortag −0,78, Folgetag −0,76). Eine Umrechnung auf den Gastag (Mischung mit dem Folgetag) brächte praktisch nichts (−0,81).
 - **Tagesnorm:** zwischen den Monatsmitteln 1991–2020 linear interpoliert, also eine Näherung.
 - **„Nach dem Wetter erwartet“:** Heizgrenzen-Modell aus den Tageswerten der Winter ab 2022/23, jeweils nur derselbe Zeitraum ab 1. Oktober: oberhalb einer Grenztemperatur ein fester Sockel, darunter je Grad gleich viel mehr. Als üblich gilt eine Abweichung, die nicht größer ist als die der Vergleichswinter, wenn man jeden aus den jeweils anderen schätzt. Es sind nur vier Winter; Preise, Wind, Importe und Wochentage bleiben unberücksichtigt.
 
