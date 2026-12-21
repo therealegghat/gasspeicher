@@ -1,0 +1,3 @@
+# nur für die täglichen DWD-Temperaturen (HYRAS, NetCDF); ohne diese Pakete nutzt das Skript den Zwischenspeicher
+h5py
+numpy

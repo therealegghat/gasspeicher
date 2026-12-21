@@ -26,7 +26,8 @@ Aufruf:
   python3 gasspeicher.py --no-fetch      # nur Bericht aus vorhandener CSV
   python3 gasspeicher.py --demo          # Testlauf mit synthetischen Daten
 
-Nur Python-Standardbibliothek, keine Installation nötig.
+Nur Python-Standardbibliothek; für neue Tagestemperaturen zusätzlich: pip install -r requirements.txt
+(ohne die Pakete nutzt das Skript die Werte aus gasspeicher_dwd_tag.csv).
 """
 
 from __future__ import annotations
@@ -39,7 +40,9 @@ import math
 import os
 import random
 import re
+import shutil
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -56,6 +59,10 @@ NDR_CSV_FILE = BASE_DIR / "gasspeicher_ndr.csv"
 NDR_CHART = "QURq1"  # Datawrapper-Grafik "So voll sind die deutschen Gasspeicher" auf ndr.de
 BNETZA_CSV_FILE = BASE_DIR / "gasspeicher_bnetza.csv"
 DWD_CSV_FILE = BASE_DIR / "gasspeicher_dwd.csv"
+DWD_DAY_CSV_FILE = BASE_DIR / "gasspeicher_dwd_tag.csv"
+DWD_DAY_URL = ("https://opendata.dwd.de/climate_environment/CDC/grids_germany/daily/hyras_de/"
+               "air_temperature_mean/tas_hyras_1_{y}_v6-1_de.nc")
+DWD_DAY_SINCE = dt.date(2015, 10, 1)  # erster Vergleichswinter
 DWD_URL = ("https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/"
            "air_temperature_mean/regional_averages_tm_{m:02d}.txt")
 BNETZA_CSV_URL = ("https://www.bundesnetzagentur.de/SiteGlobals/Functions/SVG/_functions/"
@@ -267,11 +274,183 @@ def fetch_dwd(fetch: bool = True) -> dict[tuple[int, int], float]:
     return temps
 
 
-def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float]) -> dict | None:
+def read_hyras(path: Path, year: int, wanted: set[dt.date]) -> dict[dt.date, float]:
+    """Mittelt das HYRAS-Raster (1 km, Tagesmittel) über Deutschland, nur für die gewünschten Tage."""
+    import h5py  # nur hier nötig
+    import numpy as np
+
+    out: dict[dt.date, float] = {}
+    with h5py.File(path, "r") as f:
+        tas, time_ = f["tas"], f["time"]
+        unit = time_.attrs["units"]
+        unit = unit.decode() if isinstance(unit, bytes) else str(unit)
+        if not unit.startswith("hours since "):
+            raise ValueError(f"unerwartete Zeiteinheit: {unit}")
+        base = dt.datetime.fromisoformat(unit[12:22])
+        # je nach Jahr als Zehntelgrad (int, mit scale_factor) oder direkt in °C (float) gespeichert
+        fill = tas.attrs["_FillValue"][0]
+        scale = float(tas.attrs["scale_factor"][0]) if "scale_factor" in tas.attrs else 1.0
+        offset = float(tas.attrs["add_offset"][0]) if "add_offset" in tas.attrs else 0.0
+        days = [(base + dt.timedelta(hours=float(h))).date() for h in time_[:]]
+        idx = [i for i, d in enumerate(days) if d in wanted and d.year == year]
+        step = tas.chunks[0] if tas.chunks else 40  # blockweise lesen, sonst wird jeder Block mehrfach entpackt
+        for b in sorted({i // step for i in idx}):
+            block = tas[b * step:(b + 1) * step]
+            for i in (i for i in idx if i // step == b):
+                x = block[i - b * step]
+                x = x[x != fill]
+                if x.size:
+                    out[days[i]] = round(float(np.mean(x, dtype="f8")) * scale + offset, 2)
+    return out
+
+
+def fetch_dwd_daily(fetch: bool = True) -> dict[dt.date, float]:
+    """Tagesmittel der Lufttemperatur für Deutschland (DWD, HYRAS-DE-TAS), ab Oktober 2015.
+
+    Je Kalenderjahr gibt es eine Datei (gut 60 MB), geladen werden nur Jahre mit fehlenden Tagen.
+    Die letzten 30 vorhandenen Tage werden dabei neu berechnet (nachträgliche Korrekturen).
+    """
+    temps: dict[dt.date, float] = {}
+    if DWD_DAY_CSV_FILE.exists():
+        with DWD_DAY_CSV_FILE.open(encoding="utf-8") as fh:
+            temps = {dt.date.fromisoformat(r["datum"]): float(r["temperatur_de"]) for r in csv.DictReader(fh)}
+    if not fetch:
+        return temps
+    yesterday = dt.date.today() - dt.timedelta(days=1)
+    every = [DWD_DAY_SINCE + dt.timedelta(days=i) for i in range((yesterday - DWD_DAY_SINCE).days + 1)]
+    years = sorted({d.year for d in every if d not in temps})
+    if not years:
+        return temps
+    try:
+        import h5py  # noqa: F401
+    except ImportError:
+        print("  Tagestemperaturen: h5py fehlt (pip install -r requirements.txt) – nutze Zwischenspeicher.", file=sys.stderr)
+        return temps
+    redo = set(sorted(temps)[-30:])
+    for y in years:
+        print(f"Lade Tagestemperaturen des DWD {y} …")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "tas.nc"
+                req = urllib.request.Request(DWD_DAY_URL.format(y=y),
+                                             headers={"User-Agent": "Mozilla/5.0 (gasspeicher-crawler/1.0)"})
+                with urllib.request.urlopen(req, timeout=60) as resp, path.open("wb") as fh:
+                    shutil.copyfileobj(resp, fh, 1 << 20)
+                temps.update(read_hyras(path, y, {d for d in every if d not in temps or d in redo}))
+        except Exception as e:  # noqa: BLE001 – Tageswerte sind eine Zugabe, der Bericht läuft auch ohne
+            print(f"  DWD-Tageswerte {y} nicht verfügbar ({e}) – nutze Zwischenspeicher.", file=sys.stderr)
+    with DWD_DAY_CSV_FILE.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["datum", "temperatur_de"])
+        w.writerows([d.isoformat(), t] for d, t in sorted(temps.items()))
+    return temps
+
+
+MON = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+
+
+def monthly_norm(temps: dict[tuple[int, int], float]) -> dict[int, float]:
+    """Normalwert je Kalendermonat: Mittel 1991–2020."""
+    return {m: sum(temps[(y, m)] for y in range(1991, 2021)) / 30 for m in range(1, 13)}
+
+
+def day_norm(norm: dict[int, float], d: dt.date) -> float:
+    """Normalwert für einen Tag, zwischen den Monatsmitten linear interpoliert (Näherung)."""
+    mid = d.replace(day=15)
+    other = (mid - dt.timedelta(days=30) if d < mid else mid + dt.timedelta(days=30)).replace(day=15)
+    w = abs((d - mid).days) / abs((other - mid).days)
+    return norm[d.month] * (1 - w) + norm[other.month] * w
+
+
+def climate_daily(valid: dict[str, dict], daily: dict[dt.date, float],
+                  temps: dict[tuple[int, int], float]) -> dict | None:
+    """Laufender Winter Tag für Tag: Temperatur, Ausspeicherung und die nach dem Wetter erwartete Ausspeicherung.
+
+    Erwartung: Heizgrenzen-Modell aus den Tageswerten der Winter ab 2022/23 – oberhalb einer
+    Grenztemperatur ein fester Sockel, darunter je Grad gleich viel mehr (GWh/Tag). Nur aus demselben Kalenderabschnitt (1. Oktober bis heute), weil im Herbst bei gleicher Temperatur
+    anders ausgespeichert wird als im Hochwinter. Als übliche Streuung dient, wie weit jeder dieser
+    Winter von der Erwartung aus den jeweils anderen abwich.
+    """
+    both = [d for d in daily if valid.get(d.isoformat(), {}).get("withdrawal") is not None]
+    if not both or not temps:
+        return None
+    norm = monthly_norm(temps)
+    sy = storage_year(max(both))
+    a0, n_all = dt.date(sy, 10, 1), 182  # bis 31. März
+    n = min((max(both) - a0).days + 1, n_all)
+
+    def series(y: int, cnt: int) -> list[tuple[float | None, float | None]]:
+        out = []
+        for i in range(cnt):
+            d = a0 + dt.timedelta(days=i)
+            d = _shift(d, d.year - sy + y)
+            out.append((daily.get(d), (valid.get(d.isoformat()) or {}).get("withdrawal")))
+        return out
+
+    def pairs(y: int) -> list[tuple[float, float]]:
+        return [(t, w) for t, w in series(y, n) if t is not None and w is not None]
+
+    def fit(pts):
+        """(Sockel, GWh je Grad unter der Grenze, Grenztemperatur) mit den kleinsten Fehlerquadraten."""
+        best = None
+        my = sum(w for _, w in pts) / len(pts)
+        for lim in (x / 2 for x in range(8, 37)):  # 4 bis 18 °C
+            hs = [max(0.0, lim - t) for t, _ in pts]
+            mh = sum(hs) / len(hs)
+            shh = sum((h - mh) ** 2 for h in hs)
+            if not shh:
+                continue
+            k = sum((h - mh) * (w - my) for h, (_, w) in zip(hs, pts)) / shh
+            base = my - k * mh
+            err = sum((w - base - k * h) ** 2 for h, (_, w) in zip(hs, pts))
+            if best is None or err < best[0]:
+                best = (err, base, k, lim)
+        return best[1:]
+
+    def excess(pts, mod) -> float:  # tatsächliche minus erwartete Ausspeicherung in TWh
+        return sum(w - (mod[0] + mod[1] * max(0.0, mod[2] - t)) for t, w in pts) / 1000
+
+    first = storage_year(min(both))
+    past = [y for y in range(first, sy) if len(pairs(y)) >= 0.95 * n]
+    ref = {y: pairs(y) for y in past if y >= 2022}
+    cur = series(sy, n)
+    cur_pts = [(t, w) for t, w in cur if t is not None and w is not None]
+    model = None
+    if n >= 14 and len(ref) >= 3:
+        mod = fit([p for v in ref.values() for p in v])
+        spread = [excess(v, fit([p for y2, v2 in ref.items() if y2 != y for p in v2])) for y, v in ref.items()]
+        model = {
+            "base": round(mod[0], 1), "slope": round(mod[1], 2), "limit": mod[2], "from": sy_label(min(ref)), "to": sy_label(max(ref)),
+            "actualTwh": round(sum(w for _, w in cur_pts) / 1000, 1),
+            "expectedTwh": round(sum(w for _, w in cur_pts) / 1000 - excess(cur_pts, mod), 1),
+            "excessTwh": round(excess(cur_pts, mod), 1),
+            "spreadMin": round(min(spread), 1), "spreadMax": round(max(spread), 1),
+        }
+    full = {y: series(y, n_all) for y in past}
+    band = []
+    for i in range(n_all):
+        v = [full[y][i][0] for y in past if full[y][i][0] is not None]
+        band.append([min(v), max(v)] if v else None)
+    days = [a0 + dt.timedelta(days=i) for i in range(n_all)]
+    t_days = [(d, t) for d, (t, _) in zip(days, cur) if t is not None]
+    return {
+        "label": sy_label(sy), "start": a0.isoformat(), "days": n_all, "bis": max(d for d, _ in t_days).isoformat(),
+        "temp": [t for t, _ in cur], "wd": [w for _, w in cur],
+        "norm": [round(day_norm(norm, d), 2) for d in days], "band": band,
+        "bandFrom": sy_label(min(past)) if past else None,
+        "avgTemp": round(sum(t for _, t in t_days) / len(t_days), 2),
+        "avgDev": round(sum(t - day_norm(norm, d) for d, t in t_days) / len(t_days), 2),
+        "past": [{"label": sy_label(y), "pts": v} for y, v in ref.items()], "model": model,
+    }
+
+
+def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float],
+                    daily: dict[dt.date, float] | None = None) -> dict | None:
     """Je Winter (Oktober–März): Ø-Temperatur (DWD) und Ein-/Ausspeicherung (AGSI+, TWh)."""
     if not temps:
         return None
-    norm = {m: sum(temps[(y, m)] for y in range(1991, 2021)) / 30 for m in range(1, 13)}
+    daily = daily or {}
+    norm = monthly_norm(temps)
     first = min(int(k[:4]) for k in valid)
     out = []
     current = None
@@ -283,21 +462,30 @@ def climate_winters(valid: dict[str, dict], temps: dict[tuple[int, int], float])
         have_t = [m for m in months if m in temps]
         complete = len(have_t) == 6 and len(days) >= 175
         if not complete:
-            # laufender Winter: vorläufig, sobald Oktober und November beim DWD vorliegen
+            # laufender Winter: vorläufig, sobald Oktober und November vorliegen. Amtliche Monatsmittel,
+            # soweit vorhanden, danach Tageswerte (HYRAS); gewichtet nach Anzahl der Tage
             n_t = next((i for i, m in enumerate(months) if m not in temps), 6)
-            if n_t >= 2 and days and (y + 1, 4) not in temps:
-                part = months[:n_t]
-                t = sum(temps[m] for m in part) / n_t
-                n = sum(norm[m[1]] for m in part) / n_t
+            part = months[:n_t]
+            d0 = dt.date(*months[n_t], 1) if n_t < 6 else end + dt.timedelta(days=1)
+            extra, d = [], d0
+            while d in daily and d <= end:
+                extra.append(d)
+                d += dt.timedelta(days=1)
+            if d > dt.date(y, 11, 30) and days and (y + 1, 4) not in temps:
+                span = [((dt.date(m[0] + m[1] // 12, m[1] % 12 + 1, 1) - dt.date(*m, 1)).days, m) for m in part]
+                cnt = sum(c for c, _ in span) + len(extra)
+                t = (sum(c * temps[m] for c, m in span) + sum(daily[e] for e in extra)) / cnt
+                n = (sum(c * norm[m[1]] for c, m in span) + sum(day_norm(norm, e) for e in extra)) / cnt
                 inj = sum(d["injection"] for d in days) / 1000
                 wd = sum(d["withdrawal"] for d in days) / 1000
-                MON = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
                 current = {
                     "label": f"{y}/{str(y + 1)[2:]}", "year": y,
                     "temp": round(t, 2), "dev": round(t - n, 2),
                     "injTwh": round(inj, 1), "wdTwh": round(wd, 1), "netTwh": round(inj - wd, 1),
                     "startTwh": round(days[0]["gasInStorage"], 1) if days[0].get("gasInStorage") is not None else None,
-                    "tempMonths": f"Okt–{MON[part[-1][1] - 1]}", "tempBis": f"{part[-1][1]:02d}/{part[-1][0]}",
+                    "tempMonths": (f"Okt–{MON[part[-1][1] - 1]}" if n_t > 1 else MON[part[0][1] - 1]) if part else None,
+                    "dailyFrom": extra[0].isoformat() if extra else None,
+                    "dailyBis": extra[-1].isoformat() if extra else None,
                     "gasBis": max(k for k in valid if str(start) <= k <= str(end)),
                 }
             continue
@@ -731,6 +919,7 @@ h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; }
 .neg { color: var(--neg); } .pos { color: var(--pos); }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 20px; }
 .card h2 { font-size: 18px; margin: 0 0 6px; }
+.card h3 { font-size: 15px; margin: 18px 0 6px; }
 .card p.note { color: var(--text-secondary); font-size: 13px; margin: 0 0 10px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -832,6 +1021,19 @@ footer a, .source a, .sub a { color: inherit; }
     <div class="chart" id="clim"></div>
     <div class="scroll"><table id="climTable" style="margin-top:14px"></table></div>
     <p class="note" id="climProv" style="margin-top:8px" hidden></p>
+  </section>
+
+  <section class="card" id="dayCard" hidden>
+    <h2 id="dayTitle"></h2>
+    <p class="lead" id="dayLead"></p>
+    <p class="note" id="dayNote"></p>
+    <div class="legend" id="legendDay"></div>
+    <div class="chart" id="day"></div>
+    <div id="dayScatBox">
+      <h3>Ausspeicherung bei gleicher Temperatur</h3>
+      <div class="legend" id="legendDayScat"></div>
+      <div class="chart" id="dayScat"></div>
+    </div>
   </section>
 
   <section class="card">
@@ -1636,8 +1838,10 @@ if (C) {
 if (C && C.current) {
   const w = C.current, pv = document.getElementById("climProv");
   pv.hidden = false;
-  pv.textContent = `* Winter ${w.label} vorläufig: Temperatur nur ${w.tempMonths} (neuester DWD-Monat ${w.tempBis}), ` +
-    `Abweichung zur Norm derselben Monate; Ein- und Ausspeicherung bis Gastag ${dDate(w.gasBis)}. ` +
+  const src = [w.tempMonths && `${w.tempMonths} amtliche Monatsmittel`,
+    w.dailyFrom && `${dDate(w.dailyFrom)}–${dDate(w.dailyBis)} Tageswerte`].filter(Boolean).join(", ");
+  pv.textContent = `* Winter ${w.label} vorläufig: Temperatur ${src} (DWD), ` +
+    `Abweichung zur Norm desselben Zeitraums; Ein- und Ausspeicherung bis Gastag ${dDate(w.gasBis)}. ` +
     `Noch nicht im Diagramm, weil ein halber Winter nicht mit ganzen vergleichbar ist.`;
 }
 
@@ -1723,7 +1927,139 @@ function drawClim() {
   });
 }
 
-function drawAll() { drawMain(); drawScen(); drawClim(); drawGap(); }
+/* ---------- Temperatur und Ausspeicherung pro Tag ---------- */
+const D = R.climateDaily;
+const dayExp = t => D.model && t != null ? D.model.base + D.model.slope * Math.max(0, D.model.limit - t) : null;
+if (D) {
+  const M = D.model;
+  document.getElementById("dayCard").hidden = false;
+  document.getElementById("dayTitle").textContent = `Temperatur und Ausspeicherung pro Tag, Winter ${D.label}`;
+  const usual = M && M.excessTwh >= M.spreadMin && M.excessTwh <= M.spreadMax;
+  document.getElementById("dayLead").innerHTML =
+    `Bis ${dDate(D.bis)} im Schnitt <b>${de(D.avgTemp, 1, false, " °C")}</b> (${de(D.avgDev, 1, true, " °C")} zur Norm). ` +
+    (M ? `Ausgespeichert wurden <b>${de(M.actualTwh, 0, false, " TWh")}</b>, nach dem Wetter wären etwa <b>${de(M.expectedTwh, 0, false, " TWh")}</b> zu erwarten. ` +
+      (usual ? `Der Unterschied (${de(M.excessTwh, 1, true, " TWh")}) liegt im üblichen Rahmen.`
+             : `Der Unterschied (${de(M.excessTwh, 1, true, " TWh")}) ist größer als in jedem Vergleichswinter.`) : "");
+  document.getElementById("dayNote").textContent =
+    `Tagesmittel für Deutschland (DWD, HYRAS-Raster, vorläufig) und Ausspeicherung je Gastag (AGSI+, ohne gleichzeitige Einspeicherung). ` +
+    (M ? `„Nach dem Wetter“: aus den Wintern ${M.from} bis ${M.to}, jeweils derselbe Zeitraum ab 1. Oktober: unter ${de(M.limit, 1, false, " °C")} je Grad kälter etwa ${de(M.slope, 0, false, " GWh")} pro Tag mehr. ` +
+      `Diese Winter wichen selbst um ${de(M.spreadMin, 0, true)} bis ${de(M.spreadMax, 0, true, " TWh")} von so einer Erwartung ab. ` +
+      `Preise, Wind und Importe sind nicht berücksichtigt.` : "");
+  const line = (c, extra = "") => `<line x1="1" y1="5" x2="21" y2="5" stroke="var(${c})" stroke-width="2" ${extra}/>`;
+  document.getElementById("legendDay").innerHTML =
+    lg(line("--cur"), `Temperatur ${D.label}`) +
+    (D.bandFrom ? lg(`<rect x="1" y="0" width="20" height="10" fill="var(--band)"/>`, `Spanne seit ${D.bandFrom}`) : "") +
+    lg(line("--text-muted", `stroke-dasharray="3 3"`), "Norm 1991–2020") +
+    lg(`<rect x="7" y="0" width="8" height="10" rx="1.5" fill="var(--cur)" opacity=".55"/>`, "Ausspeicherung") +
+    (M ? lg(line("--gap"), "nach dem Wetter erwartet") : "");
+  document.getElementById("dayScatBox").hidden = !M;
+  if (M) document.getElementById("legendDayScat").innerHTML =
+    lg(`<circle cx="11" cy="5" r="4.5" fill="var(--cur)"/>`, `Tage ${D.label}`) +
+    lg(`<circle cx="11" cy="5" r="3" fill="var(--text-muted)" opacity=".5"/>`, `Tage ${M.from}–${M.to}, gleicher Zeitraum`) +
+    lg(line("--gap"), "Zusammenhang dieser Winter");
+}
+const placeTip = (tip, px, py, W) => {
+  const tw = tip.node().offsetWidth;
+  tip.style("left", Math.max(0, px + 14 + tw > W ? px - tw - 14 : px + 14) + "px").style("top", Math.max(0, py) + "px");
+};
+
+function drawDay() {
+  if (!D) return;
+  const el = document.getElementById("day");
+  el.innerHTML = "";
+  const W = el.clientWidth;
+  if (W < 120) return;
+  const narrow = W < 600, m = {top: 22, right: 12, bottom: 26, left: 48}, h1 = narrow ? 150 : 180, h2 = narrow ? 150 : 180, gap = 38;
+  const H = m.top + h1 + gap + h2 + m.bottom, top2 = m.top + h1 + gap;
+  const t0 = new Date(D.start + "T00:00:00"), day = i => d3.timeDay.offset(t0, i);
+  const x = d3.scaleTime().domain([t0, day(D.days)]).range([m.left, W - m.right]);
+  const bw = (W - m.left - m.right) / D.days, mid = i => x(day(i)) + bw / 2;
+  const tv = [...D.temp, ...D.norm, ...D.band.flatMap(b => b || [])].filter(v => v != null);
+  const yT = d3.scaleLinear().domain(d3.extent(tv)).nice().range([m.top + h1, m.top]);
+  const exp = D.temp.map(dayExp);
+  const yW = d3.scaleLinear().domain([0, d3.max([...D.wd, ...exp].filter(v => v != null))]).nice().range([top2 + h2, top2]);
+  const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
+    .attr("aria-label", `Tagestemperatur und tägliche Ausspeicherung im Winter ${D.label}`);
+  const g = svg.append("g").attr("class", "axis");
+  const grid = (y, ticks, txt, ty) => {
+    y.ticks(ticks).forEach(v => {
+      g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v))
+        .attr("stroke", css(v === 0 ? "--axis" : "--grid"));
+      g.append("text").attr("x", m.left - 8).attr("y", y(v) + 4).attr("text-anchor", "end").text(de(v, 0));
+    });
+    g.append("text").attr("x", m.left).attr("y", ty).text(txt);
+  };
+  grid(yT, 5, "Tagesmittel (°C)", m.top - 9);
+  grid(yW, 4, "Ausspeicherung (GWh pro Tag)", top2 - 9);
+  d3.timeMonth.range(t0, day(D.days)).forEach(d =>
+    g.append("text").attr("x", x(d)).attr("y", H - 8).text(MONTHS[d.getMonth()] + (d.getMonth() ? "" : ` '${String(d.getFullYear()).slice(2)}`)));
+  svg.append("path").datum(D.band).attr("fill", css("--band"))
+    .attr("d", d3.area().defined(b => b).x((b, i) => mid(i)).y0(b => yT(b[0])).y1(b => yT(b[1])));
+  const ln = (data, y, col, w, dash) => svg.append("path").datum(data).attr("fill", "none").attr("stroke", css(col))
+    .attr("stroke-width", w).attr("stroke-dasharray", dash).attr("stroke-linejoin", "round")
+    .attr("d", d3.line().defined(v => v != null).x((v, i) => mid(i)).y(y));
+  ln(D.norm, yT, "--text-muted", 1.5, "3 3");
+  ln(D.temp, yT, "--cur", 2, null);
+  svg.append("g").selectAll("rect").data(D.wd).join("rect").attr("x", (v, i) => x(day(i)) + Math.min(1, bw * .15))
+    .attr("width", Math.max(1, bw - Math.min(2, bw * .3))).attr("y", v => yW(v || 0)).attr("height", v => yW(0) - yW(v || 0))
+    .attr("fill", css("--cur")).attr("opacity", .55);
+  if (D.model) ln(exp, yW, "--gap", 2, null);
+  const rule = svg.append("line").attr("y1", m.top).attr("y2", top2 + h2).attr("stroke", css("--axis")).style("display", "none");
+  const tip = d3.select(el).append("div").attr("class", "tip");
+  svg.append("rect").attr("x", m.left).attr("y", m.top).attr("width", W - m.left - m.right).attr("height", top2 + h2 - m.top)
+    .attr("fill", "transparent").style("touch-action", "pan-y")
+    .on("pointermove", ev => {
+      const i = Math.max(0, Math.min(D.temp.length - 1, Math.floor((d3.pointer(ev)[0] - m.left) / bw)));
+      rule.style("display", null).attr("x1", mid(i)).attr("x2", mid(i));
+      tip.style("display", "block").html(`<b>${day(i).toLocaleDateString("de-DE")}</b>` +
+        `<div>Temperatur: <b>${de(D.temp[i], 1, false, " °C")}</b> <span class="muted">(Norm ${de(D.norm[i], 1, false, " °C")})</span></div>` +
+        `<div>Ausspeicherung: <b>${de(D.wd[i], 0, false, " GWh")}</b></div>` +
+        (exp[i] != null ? `<div class="muted">nach dem Wetter erwartet: ${de(exp[i], 0, false, " GWh")}</div>` : ""));
+      placeTip(tip, mid(i), m.top, W);
+    })
+    .on("pointerleave", () => { rule.style("display", "none"); tip.style("display", "none"); });
+}
+
+function drawDayScat() {
+  if (!D || !D.model) return;
+  const el = document.getElementById("dayScat");
+  el.innerHTML = "";
+  const W = el.clientWidth;
+  if (W < 120) return;
+  const narrow = W < 600, H = narrow ? 300 : 340, m = {top: 24, right: 16, bottom: 44, left: 52};
+  const t0 = new Date(D.start + "T00:00:00");
+  const past = D.past.flatMap(p => p.pts.map(([t, w]) => ({t, w})));
+  const cur = D.temp.map((t, i) => ({t, w: D.wd[i], d: d3.timeDay.offset(t0, i)})).filter(p => p.t != null && p.w != null);
+  const all = [...past, ...cur];
+  const x = d3.scaleLinear().domain(d3.extent(all, p => p.t)).nice().range([m.left, W - m.right]);
+  const y = d3.scaleLinear().domain([0, d3.max(all, p => p.w)]).nice().range([H - m.bottom, m.top]);
+  const svg = d3.select(el).append("svg").attr("width", W).attr("height", H).attr("role", "img")
+    .attr("aria-label", "Streudiagramm: Tagestemperatur gegen tägliche Ausspeicherung");
+  const g = svg.append("g").attr("class", "axis");
+  y.ticks(5).forEach(v => {
+    g.append("line").attr("x1", m.left).attr("x2", W - m.right).attr("y1", y(v)).attr("y2", y(v)).attr("stroke", css(v ? "--grid" : "--axis"));
+    g.append("text").attr("x", m.left - 8).attr("y", y(v) + 4).attr("text-anchor", "end").text(de(v, 0));
+  });
+  x.ticks(narrow ? 5 : 8).forEach(v =>
+    g.append("text").attr("x", x(v)).attr("y", H - m.bottom + 19).attr("text-anchor", "middle").text(de(v, 0)));
+  g.append("text").attr("x", m.left).attr("y", 12).text("Ausspeicherung (GWh pro Tag)");
+  g.append("text").attr("x", W - m.right).attr("y", H - 6).attr("text-anchor", "end").text("Tagesmittel (°C) → wärmer");
+  svg.append("g").selectAll("circle").data(past).join("circle").attr("cx", p => x(p.t)).attr("cy", p => y(p.w)).attr("r", 2.5)
+    .attr("fill", css("--text-muted")).attr("opacity", .4);
+  svg.append("path").datum(d3.range(...x.domain(), .25).concat(x.domain()[1])).attr("fill", "none").attr("stroke", css("--gap")).attr("stroke-width", 2)
+    .attr("d", d3.line().x(t => x(t)).y(t => y(dayExp(t))));
+  const tip = d3.select(el).append("div").attr("class", "tip");
+  svg.append("g").selectAll("circle").data(cur).join("circle").attr("cx", p => x(p.t)).attr("cy", p => y(p.w)).attr("r", 4.5)
+    .attr("fill", css("--cur")).attr("stroke", css("--card")).attr("stroke-width", 1.5)
+    .on("pointerenter", (ev, p) => {
+      tip.style("display", "block").html(`<b>${p.d.toLocaleDateString("de-DE")}</b><div>${de(p.t, 1, false, " °C")} · <b>${de(p.w, 0, false, " GWh")}</b></div>` +
+        `<div class="muted">erwartet: ${de(dayExp(p.t), 0, false, " GWh")}</div>`);
+      placeTip(tip, x(p.t), y(p.w) - 40, W);
+    })
+    .on("pointerleave", () => tip.style("display", "none"));
+}
+
+function drawAll() { drawMain(); drawScen(); drawClim(); drawDay(); drawDayScat(); drawGap(); }
 drawAll();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
@@ -1754,7 +2090,8 @@ document.getElementById("footer").innerHTML =
       `NDR übernimmt ihn gegen 04:30 Uhr, die Bundesnetzagentur werktags gegen 9 Uhr – neue Werte erscheinen hier also rund zwei Tage später. `
     : `Aktualität: AGSI+ veröffentlicht den Füllstand eines Gastags am Folgeabend (19:30, Nachlieferungen 23:00 Uhr). ` +
       `Durchschnitt ${yrs} selbst berechnet; er stimmt mit dem des NDR auf ±0,05 Pp überein. ` +
-      (R.climate ? `Temperaturen: <a href="https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/air_temperature_mean/">Deutscher Wetterdienst</a> (bis ${R.climate.dwdBis}). ` : "")) +
+      (R.climate ? `Temperaturen: <a href="https://opendata.dwd.de/climate_environment/CDC/regional_averages_DE/monthly/air_temperature_mean/">Deutscher Wetterdienst</a> (Monatsmittel bis ${R.climate.dwdBis}` +
+        (D ? `, <a href="https://opendata.dwd.de/climate_environment/CDC/grids_germany/daily/hyras_de/air_temperature_mean/">Tageswerte</a> bis ${dDate(D.bis)}` : "") + `). ` : "")) +
   `<a href="https://github.com/therealegghat/gasspeicher/blob/main/DATENQUELLEN.md">Datenquellen im Vergleich</a>`;
 </script>
 </body>
@@ -1828,7 +2165,10 @@ def main() -> None:
         result = analyse(rows, args.years, fixed)
         if source == "agsi":
             valid = {k: v for k, v in rows.items() if v["full"] is not None}
-            result["climate"] = climate_winters(valid, fetch_dwd(fetch=not args.no_fetch))
+            temps = fetch_dwd(fetch=not args.no_fetch)
+            daily = fetch_dwd_daily(fetch=not args.no_fetch)
+            result["climate"] = climate_winters(valid, temps, daily)
+            result["climateDaily"] = climate_daily(valid, daily, temps)
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):

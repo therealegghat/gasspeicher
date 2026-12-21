@@ -58,8 +58,17 @@ Gemessen wird die **Netto-Entnahme aus den Speichern** (Ausspeicherung minus Ein
 - **Zugang:** frei, ohne Key, zwölf Textdateien (eine je Kalendermonat), Zeitreihe ab 1881.
 - **Aktualität:** monatlich, der Vormonat kommt Anfang des Folgemonats dazu.
 - **Verwendung:** Ø-Temperatur Oktober–März je Winter, verglichen mit der Ausspeicherung aus AGSI+ (Abschnitt „Wetter und Ausspeicherung“ im Bericht). Normalwert: Mittel 1991–2020.
-- **Laufender Winter:** Sobald Oktober und November beim DWD vorliegen, erscheint er in der Tabelle als vorläufige Zeile (kursiv, mit *): Temperatur und Normabweichung nur über die vorhandenen Monate, Ein- und Ausspeicherung bis zum neuesten Gastag. Im Diagramm erscheint er erst, wenn der Winter vollständig ist (ab April).
+- **Laufender Winter:** Sobald Oktober und November vorliegen, erscheint er in der Tabelle als vorläufige Zeile (kursiv, mit *): amtliche Monatsmittel, soweit vorhanden, danach Tageswerte (siehe unten), nach Tagen gewichtet; Normabweichung für denselben Zeitraum, Ein- und Ausspeicherung bis zum neuesten Gastag. Im Diagramm erscheint er erst, wenn der Winter vollständig ist (ab April).
 - **Einschränkung:** Ein Monatsmittel ist ein grobes Maß; kalte Einzelwochen, Wind und Gaskraftwerke bei Dunkelflaute bildet es nicht ab.
+
+### Tageswerte (HYRAS)
+
+- **Quelle:** DWD, HYRAS-DE-TAS v6.1, Tagesmittel der Lufttemperatur auf einem 1-km-Raster: https://opendata.dwd.de/climate_environment/CDC/grids_germany/daily/hyras_de/air_temperature_mean/
+- **Berechnung:** Mittel über alle Rasterpunkte in Deutschland, gespeichert in `gasspeicher_dwd_tag.csv` (ab 1.10.2015). Je Kalenderjahr gibt es eine NetCDF-Datei (gut 60 MB); geladen wird nur, wenn Tage fehlen. Dabei werden die letzten 30 Tage neu berechnet.
+- **Aktualität:** Am 21.12.2026 war der Vortag um 8:55 Uhr enthalten. Der Lauf um 23:15 Uhr hat damit Temperatur und Gasdaten bis zum Vortag.
+- **Abgleich:** In allen 134 Monaten von Oktober 2015 bis November 2026 liegt das Monatsmittel aus Tageswerten 0,01 bis 0,09 °C unter dem amtlichen Gebietsmittel (im Schnitt 0,06 °C). Das wird nicht korrigiert.
+- **Tagesnorm:** zwischen den Monatsmitteln 1991–2020 linear interpoliert, also eine Näherung.
+- **„Nach dem Wetter erwartet“:** Heizgrenzen-Modell aus den Tageswerten der Winter ab 2022/23, jeweils nur derselbe Zeitraum ab 1. Oktober: oberhalb einer Grenztemperatur ein fester Sockel, darunter je Grad gleich viel mehr. Als üblich gilt eine Abweichung, die nicht größer ist als die der Vergleichswinter, wenn man jeden aus den jeweils anderen schätzt. Es sind nur vier Winter; Preise, Wind, Importe und Wochentage bleiben unberücksichtigt.
 
 ## Zeitplan der automatischen Aktualisierung
 

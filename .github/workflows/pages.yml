@@ -33,6 +33,14 @@ jobs:
           path: gasspeicher_de.csv
           key: agsi-${{ github.run_id }}
           restore-keys: agsi-
+      # Tagestemperaturen: die Historie liegt im Repo, der Cache hält die seither ergänzten Tage
+      - uses: actions/cache@v4
+        with:
+          path: gasspeicher_dwd_tag.csv
+          key: hyras-${{ github.run_id }}
+          restore-keys: hyras-
+      - name: Pakete für die DWD-Tageswerte
+        run: pip install -q -r requirements.txt || echo "::warning::h5py nicht installiert, Tagestemperaturen nur aus dem Zwischenspeicher"
       - name: Daten holen und Bericht erzeugen
         env:
           # optional: Repository-Secret AGSI_API_KEY anlegen, dann wird AGSI+ genutzt

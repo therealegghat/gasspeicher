@@ -13,6 +13,12 @@ Lokal:
 python3 gasspeicher.py --open
 ```
 
+Für neue Tagestemperaturen des DWD (NetCDF) braucht es zusätzlich `h5py` und `numpy`; ohne sie nutzt das Skript die Werte aus `gasspeicher_dwd_tag.csv`:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python gasspeicher.py --open
+```
+
 Die GitHub Action `.github/workflows/pages.yml` erzeugt den Bericht täglich neu und veröffentlicht ihn auf GitHub Pages, dazu ein GIF der Szenario-Grafik (`szenario.gif`, auf der Seite verlinkt).
 
 GIF lokal erzeugen (braucht Chrome und ffmpeg, nutzt den zuletzt erzeugten Bericht):

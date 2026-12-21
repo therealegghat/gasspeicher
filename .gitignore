@@ -7,3 +7,4 @@ gasspeicher_de.csv
 ndr_gasspeicher_2026.csv
 __pycache__/
 .DS_Store
+.venv/
