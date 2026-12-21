@@ -934,6 +934,7 @@ h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; }
 .tip .row { display: flex; align-items: center; gap: 6px; }
 .tip .muted { color: var(--text-secondary); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.grid2 > * { min-width: 0; }  /* sonst drückt eine breite Tabelle die ganze Seite auf */
 @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
 table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); }
