@@ -740,20 +740,17 @@ def analyse(rows: dict[str, dict], n_years: int, fixed: tuple[int, int] | None =
         "cur": cur_series, "prev": prev_series, "stats": stats,
         "diffPrev": diff_prev, "diffAvg": diff_avg,
         "kpi": kpi, "history": history,
-        "days": day_table({k: v["full"] for k, v in valid.items()}, {k: v["gasInStorage"] for k, v in valid.items()}),
+        "days": day_table({k: v["full"] for k, v in valid.items()}),
         "scenario": winter_scenarios(valid, latest),
     }
 
 
-def day_table(full: dict[str, float], twh: dict[str, float | None] | None = None,
-              temp: dict[dt.date, float] | None = None) -> dict:
+def day_table(full: dict[str, float], temp: dict[dt.date, float] | None = None) -> dict:
     """Alle Gastage lückenlos als Spalten – für die blätterbare Tabelle im Bericht."""
     first, last = dt.date.fromisoformat(min(full)), dt.date.fromisoformat(max(full))
     days = [first + dt.timedelta(days=i) for i in range((last - first).days + 1)]
-    r1 = lambda v: None if v is None else round(v, 1)  # noqa: E731
     return {"start": first.isoformat(), "full": [full.get(d.isoformat()) for d in days],
-            "twh": [r1(twh.get(d.isoformat())) for d in days] if twh else None,
-            "temp": [r1(temp.get(d)) for d in days] if temp else None}
+            "temp": [round(temp[d], 1) if d in temp else None for d in days] if temp else None}
 
 
 def _shift(d: dt.date, year: int) -> dt.date:
@@ -2108,10 +2105,10 @@ function showDays(end) {
   const el = id => document.getElementById(id), last = daysEnd === nDays - 1;
   el("daysTitle").textContent = last ? "Letzte 14 Tage" : `14 Tage bis ${dDate(dayIso(daysEnd))}`;
   el("days").innerHTML =
-    `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
+    `<tr><th>Gastag</th><th>Füllstand</th><th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
     d3.range(daysEnd, Math.max(-1, daysEnd - PAGE), -1).map(i => {
       const v = T.full[i], p = T.full[i - 1], ch = v != null && p != null ? v - p : null;
-      return `<tr><td>${dDate(dayIso(i))}</td><td>${de(v, 2, false, " %")}</td>${hasTwh ? `<td>${de(T.twh && T.twh[i], 1)}</td>` : ""}
+      return `<tr><td>${dDate(dayIso(i))}</td><td>${de(v, 2, false, " %")}</td>
         <td class="${cls(ch)}">${ch == null ? "" : de(ch, 2, true, " Pp")}</td>${hasTemp ? `<td>${de(T.temp[i], 1, false, " °C")}</td>` : ""}</tr>`;
     }).join("");
   el("daysDate").value = dayIso(daysEnd);
@@ -2218,8 +2215,7 @@ def main() -> None:
             daily = fetch_dwd_daily(fetch=not args.no_fetch)
             result["climate"] = climate_winters(valid, temps, daily)
             result["climateDaily"] = climate_daily(valid, daily, temps)
-            result["days"] = day_table({k: v["full"] for k, v in valid.items()},
-                                       {k: v["gasInStorage"] for k, v in valid.items()}, daily)
+            result["days"] = day_table({k: v["full"] for k, v in valid.items()}, daily)
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):
