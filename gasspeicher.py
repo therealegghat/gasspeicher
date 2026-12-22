@@ -597,7 +597,6 @@ def analyse_free(rows: list[dict], ref_years: list[int], bnetza: dict[str, float
     }
     history = [{"year": y, "full": by_year[y][t], "twh": None}
                for y in sorted(by_year, reverse=True) if t in by_year[y]]
-    days = sorted(full)[-14:][::-1]
     return {
         "axis": axis, "curYear": cur_year, "refYears": ref_years,
         "cur": cur, "prev": prev,
@@ -605,7 +604,7 @@ def analyse_free(rows: list[dict], ref_years: list[int], bnetza: dict[str, float
         "diffPrev": [diff(x, y) for x, y in zip(cur, prev)],
         "diffAvg": [diff(x, y) for x, y in zip(cur, avg)],
         "kpi": kpi, "history": history,
-        "lastDays": [{"date": d, "full": full[d], "gasInStorage": None} for d in days],
+        "days": day_table(full),
         "firstDate": min(full),
     }
 
@@ -735,15 +734,26 @@ def analyse(rows: dict[str, dict], n_years: int, fixed: tuple[int, int] | None =
         {"year": y, "full": by_year[y][md(latest)]["full"], "twh": by_year[y][md(latest)]["gasInStorage"]}
         for y in sorted(by_year, reverse=True) if md(latest) in by_year[y]
     ]
-    last_days = [valid[k] for k in sorted(valid)[-14:]][::-1]
 
     return {
         "axis": axis, "curYear": cur_year, "refYears": ref_years,
         "cur": cur_series, "prev": prev_series, "stats": stats,
         "diffPrev": diff_prev, "diffAvg": diff_avg,
-        "kpi": kpi, "history": history, "lastDays": last_days,
+        "kpi": kpi, "history": history,
+        "days": day_table({k: v["full"] for k, v in valid.items()}, {k: v["gasInStorage"] for k, v in valid.items()}),
         "scenario": winter_scenarios(valid, latest),
     }
+
+
+def day_table(full: dict[str, float], twh: dict[str, float | None] | None = None,
+              temp: dict[dt.date, float] | None = None) -> dict:
+    """Alle Gastage lückenlos als Spalten – für die blätterbare Tabelle im Bericht."""
+    first, last = dt.date.fromisoformat(min(full)), dt.date.fromisoformat(max(full))
+    days = [first + dt.timedelta(days=i) for i in range((last - first).days + 1)]
+    r1 = lambda v: None if v is None else round(v, 1)  # noqa: E731
+    return {"start": first.isoformat(), "full": [full.get(d.isoformat()) for d in days],
+            "twh": [r1(twh.get(d.isoformat())) for d in days] if twh else None,
+            "temp": [r1(temp.get(d)) for d in days] if temp else None}
 
 
 def _shift(d: dt.date, year: int) -> dt.date:
@@ -955,6 +965,13 @@ tr.current td { font-weight: 650; }
 .player button:focus-visible, .player input:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
 .player input { flex: 1; min-width: 0; accent-color: var(--cur); }
 .player span { min-width: 92px; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { #days { font-size: 13px; } #days th, #days td { padding: 6px 3px; } }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.pager button, .pager input { font: inherit; font-size: 13px; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-primary); }
+.pager button { cursor: pointer; }
+.pager button:disabled { opacity: .4; cursor: default; }
+.pager button:focus-visible, .pager input:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
 .seg button:focus-visible { outline: 2px solid var(--cur); outline-offset: 1px; }
 .ctl-label { font-size: 12px; color: var(--text-muted); margin-right: 2px; }
 .tip .big { font-size: 17px; font-weight: 700; }
@@ -1052,9 +1069,15 @@ footer a, .source a, .sub a { color: inherit; }
       <table id="hist"></table>
     </section>
     <section class="card">
-      <h2>Letzte 14 Tage</h2>
-      <p class="note">Positive Tagesänderung = Einspeicherung<span id="daysTemp" hidden>. Gastag: 6 Uhr bis 6 Uhr am Folgetag; Temperatur: 1 Uhr bis 1 Uhr (DWD, Winterzeit)</span></p>
+      <h2 id="daysTitle">Letzte 14 Tage</h2>
+      <p class="note">Positive Tagesänderung = Einspeicherung<span id="daysTemp" hidden>. Gastag: 6 Uhr bis 6 Uhr am Folgetag; Temperatur: 1 Uhr bis 1 Uhr (DWD; im Sommer 2 Uhr)</span></p>
       <div class="scroll"><table id="days"></table></div>
+      <div class="pager">
+        <button type="button" id="daysOld">‹ Älter</button>
+        <input type="date" id="daysDate" aria-label="Zu einem Gastag springen">
+        <button type="button" id="daysNew">Neuer ›</button>
+        <button type="button" id="daysLast">Neueste</button>
+      </div>
     </section>
   </div>
 
@@ -2075,13 +2098,35 @@ document.getElementById("hist").innerHTML =
     return `<tr class="${h.year === Y ? "current" : ""}"><td>${syl(h.year)}</td><td>${de(h.full, 1, false, " %")}</td>
       ${hasTwh ? `<td>${de(h.twh, 1)}</td>` : ""}<td class="${d == null ? "" : cls(d)}">${d == null ? "" : de(d, 1, true, " Pp")}</td></tr>`; }).join("");
 
-const hasTemp = R.lastDays.some(d => d.temp != null);
+const T = R.days, PAGE = 14, nDays = T.full.length;
+const hasTemp = !!T.temp && T.temp.some(v => v != null);
 document.getElementById("daysTemp").hidden = !hasTemp;
-document.getElementById("days").innerHTML =
-  `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
-  R.lastDays.map((d, i) => { const p = R.lastDays[i + 1]; const ch = p ? d.full - p.full : null;
-    return `<tr><td>${dDate(d.date)}</td><td>${de(d.full, 2, false, " %")}</td>${hasTwh ? `<td>${de(d.gasInStorage, 1)}</td>` : ""}
-      <td class="${cls(ch)}">${ch == null ? "" : de(ch, 2, true, " Pp")}</td>${hasTemp ? `<td>${de(d.temp, 1, false, " °C")}</td>` : ""}</tr>`; }).join("");
+const dayIso = i => d3.timeFormat("%Y-%m-%d")(d3.timeDay.offset(new Date(T.start + "T00:00:00"), i));
+let daysEnd = nDays - 1;  // Index des obersten (neuesten) angezeigten Gastags
+function showDays(end) {
+  daysEnd = Math.min(nDays - 1, Math.max(Math.min(PAGE, nDays) - 1, end));
+  const el = id => document.getElementById(id), last = daysEnd === nDays - 1;
+  el("daysTitle").textContent = last ? "Letzte 14 Tage" : `14 Tage bis ${dDate(dayIso(daysEnd))}`;
+  el("days").innerHTML =
+    `<tr><th>Gastag</th><th>Füllstand</th>${hasTwh ? "<th>TWh</th>" : ""}<th>Δ Tag</th>${hasTemp ? "<th>Ø Temp.</th>" : ""}</tr>` +
+    d3.range(daysEnd, Math.max(-1, daysEnd - PAGE), -1).map(i => {
+      const v = T.full[i], p = T.full[i - 1], ch = v != null && p != null ? v - p : null;
+      return `<tr><td>${dDate(dayIso(i))}</td><td>${de(v, 2, false, " %")}</td>${hasTwh ? `<td>${de(T.twh && T.twh[i], 1)}</td>` : ""}
+        <td class="${cls(ch)}">${ch == null ? "" : de(ch, 2, true, " Pp")}</td>${hasTemp ? `<td>${de(T.temp[i], 1, false, " °C")}</td>` : ""}</tr>`;
+    }).join("");
+  el("daysDate").value = dayIso(daysEnd);
+  el("daysOld").disabled = daysEnd < PAGE;
+  el("daysNew").disabled = el("daysLast").disabled = last;
+}
+document.getElementById("daysDate").min = dayIso(0);
+document.getElementById("daysDate").max = dayIso(nDays - 1);
+document.getElementById("daysOld").addEventListener("click", () => showDays(daysEnd - PAGE));
+document.getElementById("daysNew").addEventListener("click", () => showDays(daysEnd + PAGE));
+document.getElementById("daysLast").addEventListener("click", () => showDays(nDays - 1));
+document.getElementById("daysDate").addEventListener("change", ev => {
+  if (ev.target.value) showDays(d3.timeDay.count(new Date(T.start + "T00:00:00"), new Date(ev.target.value + "T00:00:00")));
+});
+showDays(nDays - 1);
 
 document.getElementById("footer").innerHTML =
   `Erzeugt ${new Date(R.generated).toLocaleString("de-DE")} · Daten: ` +
@@ -2173,8 +2218,8 @@ def main() -> None:
             daily = fetch_dwd_daily(fetch=not args.no_fetch)
             result["climate"] = climate_winters(valid, temps, daily)
             result["climateDaily"] = climate_daily(valid, daily, temps)
-            for d in result["lastDays"]:
-                d["temp"] = daily.get(dt.date.fromisoformat(d["date"]))
+            result["days"] = day_table({k: v["full"] for k, v in valid.items()},
+                                       {k: v["gasInStorage"] for k, v in valid.items()}, daily)
 
     result["source"] = source
     for key in ("dPrevPp", "dPrevTwh", "dPrevRel", "dAvgPp", "dAvgTwh", "dAvgRel"):
